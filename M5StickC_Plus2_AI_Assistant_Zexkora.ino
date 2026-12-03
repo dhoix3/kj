@@ -84,7 +84,7 @@ M5.Display.setTextSize(1); M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
 M5.Display.setCursor(0, HEADER_Y); M5.Display.print("AI Assistant");
 }
 void drawScreen() {
-M5.Display.startWrite(); M5.Display.fillScreen(TFT_BLACK); drawHeader();
+M5.Display.fillScreen(TFT_BLACK); drawHeader();
 if (!g_status.isEmpty()) {  // строка статуса
 M5.Display.setTextSize(1); M5.Display.setTextColor(TFT_YELLOW, TFT_BLACK);
 M5.Display.setCursor(0, STATUS_Y); M5.Display.print(g_status.c_str());
@@ -143,7 +143,7 @@ delay(120);
 }
 // Экран записи: счётчик времени, индикатор уровня, анимация
 void drawRecordingUI(uint32_t elapsedMs, int rms) {
-M5.Display.startWrite(); M5.Display.fillScreen(TFT_BLACK); drawHeader();
+M5.Display.fillScreen(TFT_BLACK); drawHeader();
 M5.Display.setTextSize(1); M5.Display.setTextColor(TFT_YELLOW, TFT_BLACK);
 M5.Display.setCursor(0, STATUS_Y); M5.Display.print("Recording ");
 M5.Display.printf("%02d:%02d", (int)(elapsedMs / 60000), (int)((elapsedMs / 1000) % 60));
@@ -158,7 +158,6 @@ M5.Display.display();
 // capture-задачи (макс. 2 слота), при отпускании ждём isRecording()==0.
 // Микрофон и буззер используют один аудиопорт (см. mic.ino) — не одновременно.
 bool recordAudio(PsramVector& out) {
-if (!M5.Mic.isEnabled()) { setResponse("Микрофон недоступен"); return false; }
 beep(1);  // сигнал о старте записи
 M5.Speaker.end();
 if (!M5.Mic.begin()) {
@@ -292,7 +291,7 @@ size_t n = serializeJson(doc, (char*)body.data(), body.size());
 if (n == 0) {
 http.end(); g_lastError = String(service) + ": текст запроса слишком длинный"; return false;
 }
-int code = http.POST(body.data(), body.size()); String resp = http.getString(); http.end();
+int code = http.POST(body.data(), n); String resp = http.getString(); http.end();
 if (code < 0) {
 g_lastError = String(service) + ": ошибка сети: " + http.errorToString(code); return false;
 }
