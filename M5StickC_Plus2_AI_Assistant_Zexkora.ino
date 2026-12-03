@@ -1,13 +1,13 @@
 /* ============================================================================
-*  M5StickC Plus2 — голосовой AI-ассистент (шлюз Zexkora AI Gateway)
-*  WAV -> /v1/audio/transcriptions (WHISPER_MODEL) -> текст ->
-*        /v1/chat/completions (CHAT_MODEL) -> ответ.
-*  ESP32-PICO-V3-02 (2 МБ PSRAM), ST7789v2 135x240, микрофон SPM1423 (I2S),
-*  кнопки A/B, буззер. M5StickCPlus2 1.0.2 / M5Unified 0.3.1 (StickCP2),
-*  ArduinoJson 6.x/7.x, Arduino-ESP32 core 2.0.17+/3.x.
-*  HTTPClient: begin(client, url) + POST(payload, size); setBody()/getResponseCode()
-*  были только в 1.0.x. POST() возвращает HTTP-код: >0 — статус, <0 — ошибка.
-* ============================================================================ */
+ *  M5StickC Plus2 — голосовой AI-ассистент (два провайдера)
+ *  STT:  WAV -> Groq    /audio/transcriptions (WHISPER_MODEL) -> текст
+ *  Чат:  текст -> Zexkora /chat/completions (CHAT_MODEL)     -> ответ
+ *  ESP32-PICO-V3-02 (2 МБ PSRAM), ST7789v2 135x240, микрофон SPM1423 (I2S),
+ *  кнопки A/B, буззер. M5StickCPlus2 1.0.2 / M5Unified 0.3.1 (StickCP2),
+ *  ArduinoJson 6.x/7.x, Arduino-ESP32 core 2.0.17+/3.x.
+ *  HTTPClient: begin(client, url) + POST(payload, size); setBody()/getResponseCode()
+ *  были только в 1.0.x. POST() возвращает HTTP-код: >0 — статус, <0 — ошибка.
+ * ============================================================================ */
 #include <M5StickCPlus2.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
@@ -19,13 +19,22 @@
 #include <cstring>
 #include <new>
 #include <esp_heap_caps.h> // heap_caps_malloc (PSRAM)
-// ====================== КОНФИГУРАЦИЯ — шлюз Zexkora ======================
-const char* WIFI_SSID = "YOUR_SSID"; const char* WIFI_PASSWORD = "YOUR_PASSWORD";
-const char* ZEXKORA_API_KEY = "sk-YOUR-ZEXKORA-KEY";
+// --- Wi-Fi ---
+const char* WIFI_SSID     = "YOUR_SSID";
+const char* WIFI_PASSWORD = "YOUR_PASSWORD";
+
+// --- Чат: Zexkora AI Gateway ---
+const char* ZEXKORA_API_KEY  = "sk-YOUR-ZEXKORA-KEY";
 const char* ZEXKORA_BASE_URL = "https://api.zexkora.cc/v1";
-const char* WHISPER_MODEL = "whisper-1";       // TODO: verify — имя в кабинете Zexkora
-const char* CHAT_MODEL = "deepseek-chat";      // TODO: verify — имя в кабинете Zexkora
-const char* SYSTEM_PROMPT = "You are a concise voice assistant. Answer briefly, 2-3 short sentences.";
+const char* CHAT_MODEL       = "deepseek-v4.1-flash";
+
+// --- STT: Groq (бесплатный Whisper, OpenAI-совместимый) ---
+const char* GROQ_API_KEY     = "gsk_YOUR-GROQ-KEY";
+const char* GROQ_BASE_URL    = "https://api.groq.com/openai/v1";
+const char* WHISPER_MODEL    = "whisper-large-v3-turbo";
+
+const char* SYSTEM_PROMPT =
+    "You are a concise voice assistant. Answer briefly, 2-3 short sentences.";
 // Параметры записи / сети / энергосбережения
 constexpr uint32_t SAMPLE_RATE = 16000;                  // Гц — оптимально для Whisper
 constexpr size_t   REC_BLOCK_BYTES = 1024;               // блок записи (512 образцов)
@@ -38,7 +47,7 @@ constexpr uint32_t MIC_MIN_BYTES = SAMPLE_RATE / 4;      // мин. запись
 // Разметка экрана (135 x 240, поворот 1)
 constexpr int HEADER_Y = 0, STATUS_Y = 10, RESPONSE_Y = 24, LINE_HEIGHT = 13;
 constexpr size_t CHARS_PER_LINE = 22;   // 135 / 6 ≈ 22 (шрифт 6x8)
-static const char BOUNDARY[] = "----M5StickCPlus2ZexkoraBoundary";
+static const char BOUNDARY[] = "----M5StickCPlus2Boundary";
 // Состояния и глобальные переменные
 enum AppState { ST_IDLE, ST_RECORDING, ST_SENDING, ST_SLEEP }; static AppState g_state = ST_IDLE;
 static String g_status, g_response, g_lastError;
@@ -229,21 +238,21 @@ if (httpCode == 429) return String(service) + ": ошибка 429 — превы
 if (httpCode >= 500)  return String(service) + ": ошибка " + String(httpCode) + " — проблема на сервере";
 return String(service) + ": ошибка " + String(httpCode) + ": " + body.substring(0, 100);
 }
-// Распознавание речи: WAV -> multipart/form-data POST в Zexkora
-// (/audio/transcriptions). Проверка заголовка WAV (RIFF/WAVE/fmt /data).
+// Распознавание речи: WAV -> multipart/form-data POST в Groq
+// (/audio/transcriptions, OpenAI-совместимый эндпоинт). Проверка заголовка WAV.
 bool transcribeAudio(const PsramVector& pcm, String& text) {
 PsramVector wav; buildWav(pcm, wav);
 if (!isValidWavHeader(wav)) {
 g_lastError = "Ошибка: некорректный заголовок WAV"; return false;
 }
-const char* service = "Zexkora"; String url = String(ZEXKORA_BASE_URL) + "/audio/transcriptions";
+const char* service = "Groq"; String url = String(GROQ_BASE_URL) + "/audio/transcriptions";
 WiFiClientSecure wcs;
 wcs.setInsecure();  // прототип: без проверки сертификата. В проде — setCACert(rootCA).
 HTTPClient http;
 if (!http.begin(wcs, url)) {
 g_lastError = "Не удалось начать HTTP-запрос (STT)"; return false;
 }
-http.setTimeout(HTTP_TIMEOUT_MS); http.addHeader("Authorization", "Bearer " + String(ZEXKORA_API_KEY));
+http.setTimeout(HTTP_TIMEOUT_MS); http.addHeader("Authorization", "Bearer " + String(GROQ_API_KEY));
 // Бинарное multipart-тело в PSRAM. POST(payload, size) — не setBody
 // (setBody удалён в HTTPClient 2.0.13+/3.x).
 PsramVector body = buildMultipartBody(wav, WHISPER_MODEL); int code = http.POST(body.data(), body.size());
