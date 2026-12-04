@@ -113,9 +113,9 @@ struct PsramAllocator {
 using PsramVector = std::vector<uint8_t, PsramAllocator>;
 
 // --- Запись микрофона: 2-слотный стейк-коин + callback ---
-static PsramVector* g_recOut = nullptr;    // накопитель (PSRAM)
-static PsramVector* g_recStage = nullptr;  // буфер стадии 2 × REC_BLOCK_BYTES (PSRAM)
-static size_t     g_recMax = 0;
+PsramVector* g_recOut = nullptr;    // накопитель (PSRAM)
+PsramVector* g_recStage = nullptr;  // буфер стадии 2 × REC_BLOCK_BYTES (PSRAM)
+size_t     g_recMax = 0;
 std::atomic<uint32_t> g_recReady{0};      // байт скопировано в накопитель (callback)
 std::atomic<uint8_t>   g_recStageFree{0b11}; // свободные этапы стадии (битовый mask)
 
@@ -351,7 +351,20 @@ void drawRecordingUI(uint32_t elapsedMs, int rms) {
 // тяжёлой работы и не блокируется — только memcpy и atomic-счётчики.
 static void micBufferRelease(void* args, void* data, size_t length) {
   (void)args;
-  if (!g_recOut || !g_recStage || length == 0) return;
+  // Контракт M5Unified 0.3.1: callback вызывается capture-задачей, когда
+  // переданный record() буфер заполнен. length > 0 всегда (record() с
+  // array_len==0 возвращает false и callback не вызывается). Но если length==0
+  // всё же пришёл (защита), этап освобождается БЕЗ копирования — иначе этап
+  // останется занятым навсегда и запись зависнет. g_recOut/g_recStage проверя
+  //ются до освобождения, чтобы не обращаться к обнулённым объектам.
+  if (!g_recStage) return;
+  int half = ((const uint8_t*)data == g_recStage->data()) ? 0 : 1;
+  if (length == 0 || !g_recOut) {
+    // Нет данных (length==0) или накопитель обнулён — этап освобождаем,
+    // данные не копируем. Не оставляем этап занятым.
+    g_recStageFree.fetch_or((uint8_t)(1 << half), std::memory_order_acq_rel);
+    return;
+  }
   uint32_t ready = g_recReady.load(std::memory_order_relaxed);
   if (ready >= g_recMax || (size_t)ready + length > g_recMax) {
     // Защита от переполнения накопителя — блок игнорируется, этап освобождается.
@@ -360,7 +373,6 @@ static void micBufferRelease(void* args, void* data, size_t length) {
     g_recReady.store(ready + (uint32_t)length, std::memory_order_release);
   }
   // Освобождаем этап стадии, который был передан в record().
-  int half = ((const uint8_t*)data == g_recStage->data()) ? 0 : 1;
   g_recStageFree.fetch_or((uint8_t)(1 << half), std::memory_order_acq_rel);
 }
 
@@ -480,9 +492,11 @@ bool recordAudio(PsramVector& out) {
   g_recording = false;
   // Диагностика (главный цикл, не callback — без новых гонков):
   // причина остановки, число блоков, байты, состояние этапов.
-  Serial.printf("[rec] stop reason=%s blocks=%u bytes=%u stageFree=0x%X\\n",
+  size_t fullBlocks = finalBytes / REC_BLOCK_BYTES;
+  size_t partialBytes = finalBytes % REC_BLOCK_BYTES;
+  Serial.printf("[rec] stop reason=%s fullBlocks=%u partial=%u bytes=%u stageFree=0x%X\n",
                 stall ? "stall" : (drained ? "button/max" : "timeout"),
-                (unsigned)(finalBytes / REC_BLOCK_BYTES), (unsigned)finalBytes,
+                (unsigned)fullBlocks, (unsigned)partialBytes, (unsigned)finalBytes,
                 (unsigned)g_recStageFree.load(std::memory_order_acquire));
   if (stall) {
     setResponse("Микрофон не даёт данных (застой)");
@@ -592,7 +606,7 @@ bool transcribeAudio(const PsramVector& pcm, String& text) {
   PsramVector wav;
   buildWav(pcm, wav);
   bool wavOk = isValidWavHeader(wav);
-  Serial.printf("[wav] size=%u dataLen=%u header=%s\\n",
+  Serial.printf("[wav] size=%u dataLen=%u header=%s\n",
                 (unsigned)wav.size(), (unsigned)(wav.size() > 44 ? wav.size() - 44 : 0),
                 wavOk ? "ok" : "BAD");
   if (!wavOk) {

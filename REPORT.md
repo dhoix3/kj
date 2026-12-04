@@ -63,7 +63,22 @@ if (M5.Mic.record(dst, chunk, SAMPLE_RATE, false)) {
   все race-тесты (`race: >=5 blocks`, `race-2`, `race-3`, `race-4`) и
   `max recording pattern ok` — что подтверждает, что тесты реально ловят гонку.
 
-## 3. Исправленные участки кода
+## 3. Исправленные участки кода (аудиторские замечания)
+
+### `micBufferRelease` — безопасная обработка `length==0` (замечание 4)
+
+Раньше: `if (!g_recOut || !g_recStage || length == 0) return;` — ранний return
+до освобождения этапа. Если callback пришёл с `length==0` (защитный путь), этап
+оставался занятым навсегда → зависение записи.
+
+**Контракт M5Unified 0.3.1:** `record()` с `array_len==0` возвращает `false` и
+callback **не вызывается** (ничего не ставится в очередь). Поэтому `length==0`
+в callback — только защитная граница. При этом этап всё равно должен быть
+освобождён, чтобы не остаться занятым.
+
+**Исправление:** этап освобождается в обоих путях (и при копировании, и при
+`length==0`/обнулённом накопителе), копирование происходит только если
+`g_recOut` валиден и `length>0`.
 
 ### `recordAudio()` — клеймим этап ДО `record()`
 
@@ -96,6 +111,12 @@ if (freeMask != 0 && ready < maxBytes) {
 - Это архитектурное исправление (изменение порядка операций), не «увеличение
   таймаута».
 
+### Подсчёт блоков (замечание 5)
+
+`finalBytes / REC_BLOCK_BYTES` — целочисленное деление, не учитывает частичный
+последний блок. Исправлено: `fullBlocks = finalBytes / REC_BLOCK_BYTES`,
+`partialBytes = finalBytes % REC_BLOCK_BYTES` — оба значения в диагностике.
+
 ### Диагностика (главный цикл, не callback — без новых гонков)
 
 ```cpp
@@ -117,7 +138,8 @@ Serial.printf("[wav] size=%u dataLen=%u header=%s\n", ...);
   быть повторно использован только после этого.
 - **Указатель `data` корректно сопоставляется** — `data == g_recStage->data()`
   → half 0, иначе half 1.
-- **Размер блока проверяется** — `length == 0` → early return.
+- **Размер блока проверяется** — `length == 0` → этап освобождается без
+  копирования (не остаётся занятым навсегда).
 - **Защита от переполнения** — `ready >= g_recMax || ready + length > g_recMax`
   → блок игнорируется, этап всё равно освобождается.
 - **Жизненный цикл `g_recOut`/`g_recStage`:**
@@ -130,9 +152,9 @@ Serial.printf("[wav] size=%u dataLen=%u header=%s\n", ...);
 
 **Среда:** g++ -std=gnu++17 с 9 stub-библиотеками + `syncCallback_`-режим гонки.
 
-**Итог: 306/306 PASS (exit 0), стабильно на 5 прогонов.**
+**Итог: 317/317 PASS (exit 0), стабильно на 6 прогонов.**
 
-### Новые тесты (6.7 — гонка callback)
+### Новые тесты (6.7 — гонка callback, 6.8 — граничные случаи)
 
 | Тест | Проверка |
 |---|---|
@@ -148,6 +170,22 @@ Serial.printf("[wav] size=%u dataLen=%u header=%s\n", ...);
 | `race-5: drained pattern correct` | drained data корректны |
 | `race-6: no dup from mixed mode` | смешанный режим — отсутствие дублирования |
 | `race-6: pattern correct` | mixed mode — корректность |
+
+**6.8 — граничные случаи (аудиторские замечания):**
+
+| Тест | Проверка |
+|---|---|
+| `len0: stage freed after recording` | callback `length==0` — этап освобождён, не зависает |
+| `len0: size consistent` | размер согласован |
+| `partial: exact 320000 bytes` | запись до максимума |
+| `partial: 312 full blocks` | 312 полных блока |
+| `partial: last block is 512 bytes` | частичный блок = 512 Б |
+| `partial: pattern correct` | pattern полных + частичного блока |
+| `partial: no loss/dup` | без потерь/дублирования |
+| `drain: g_recOut nulled` | `end()` гарантирует завершение callback до обнуления |
+| `drain: g_recStage nulled` | `end()` гарантирует завершение callback до обнуления |
+| `drain: stageFree=0b11` | все этапы свободны после `end()` |
+| `drain: g_recording reset` | флаг сброшен |
 
 Все существующие 290 тестов сохранены. Ожидаемые значения не менялись.
 
@@ -169,7 +207,7 @@ Serial.printf("[wav] size=%u dataLen=%u header=%s\n", ...);
 - (c) Хост-тесты 306/306.
 - (d) **Реальная ESP32-сборка требует устройства/сертификата** — выполнить
   вручную по инструкции в `README.md` (Windows 11, Arduino CLI,
-  `esp32:esp32:esp32pico`).
+  `esp32:esp32:m5stack_stickc_plus2`).
 
 **Инструкция для Windows 11** (сокращённо, подробности в README.md):
 ```powershell
@@ -177,8 +215,8 @@ arduino-cli core update-index
 arduino-cli core install esp32:esp32
 # M5Unified 0.3.1 → libraries/M5Unified/
 arduino-cli lib install ArduinoJson
-arduino-cli compile --fqbn esp32:esp32:esp32pico M5StickC_Plus2_AI_Assistant_Zexkora.ino
-arduino-cli upload -p COM5 --fqbn esp32:esp32:esp32pico M5StickC_Plus2_AI_Assistant_Zexkora.ino
+arduino-cli compile --fqbn esp32:esp32:m5stack_stickc_plus2 M5StickC_Plus2_AI_Assistant_Zexkora.ino
+arduino-cli upload -p COM5 --fqbn esp32:esp32:m5stack_stickc_plus2 M5StickC_Plus2_AI_Assistant_Zexkora.ino
 ```
 
 ## 7. Аппаратная проверка

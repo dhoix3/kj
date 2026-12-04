@@ -82,15 +82,14 @@
      # Скопируйте M5Unified-0.3.1/src в <sketchbook>/libraries/M5Unified/
      ```
    - **ArduinoJson** (6.x/7.x): `arduino-cli lib install ArduinoJson`
-4. **Соберите:**
+4. **Соберите** (FQBN M5StickC Plus2 — `esp32:esp32:m5stack_stickc_plus2`, core 3.x):
    ```powershell
-   arduino-cli compile --fqbn esp32:esp32:esp32pico \
-     M5StickC_Plus2_AI_Assistant_Zexkora.ino
+   arduino-cli compile --fqbn esp32:esp32:m5stack_stickc_plus2 M5StickC_Plus2_AI_Assistant_Zexkora.ino
    ```
+   (Команда в одну строку — в PowerShell `\` не является переносом строки.)
 5. **Загрузите** (замените PORT):
    ```powershell
-   arduino-cli upload -p COM5 --fqbn esp32:esp32:esp32pico \
-     M5StickC_Plus2_AI_Assistant_Zexkora.ino
+   arduino-cli upload -p COM5 --fqbn esp32:esp32:m5stack_stickc_plus2 M5StickC_Plus2_AI_Assistant_Zexkora.ino
    ```
 
 ### Проверка результата
