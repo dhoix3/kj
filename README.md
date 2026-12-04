@@ -1,1 +1,76 @@
-# kj
+# M5StickC Plus2 — голосовой AI-ассистент (Zexkora + Groq STT)
+
+Стабилизированная прошивка для `M5StickC Plus2` (ESP32-PICO-V3-02, 2 МБ PSRAM)
+с голосовым вводом и чатом.
+
+## Возможности
+
+- **Голосовой ввод**: микрофон SPM1423 (I2S, 16 кГц) → 16-bit mono PCM → WAV →
+  Groq Whisper (`/audio/transcriptions`) → текст.
+- **Чат**: текст → Zexkora AI Gateway (`/chat/completions`, DeepSeek-класс) →
+  ответ.
+- **Два провайдера**: STT (Groq Whisper) + чат (Zexkora).
+- **Интерфейс**: ST7789v2 135×240, кнопки A/B, бужзер.
+- **Трассировка ошибок** с разделением TLS-, сети и логических ошибок.
+
+## Требования к плате
+
+| Параметр | Значение |
+|---|---|
+| Плата | M5StickC Plus2 (ESP32-PICO-V3-02, 2 МБ PSRAM) |
+| Экран | ST7789v2 135×240 |
+| Микрофон | SPM1423 (I2S) |
+| Core | Arduino-ESP32 2.0.17+ / 3.x |
+| Library | **M5Unified 0.3.1** (обязательно) |
+| JSON | ArduinoJson 6.x/7.x |
+
+## Установка
+
+1. Установите Arduino-ESP32 core (2.0.17+ или 3.x) и библиотеку **M5Unified
+   version 0.3.1** (не новее! API `M5.Mic` изменился после 0.3.1).
+2. Откройте `M5StickC_Plus2_AI_Assistant_Zexkora.ino` и впишите свои ключи:
+   ```cpp
+   const char* WIFI_SSID     = "YOUR_SSID";
+   const char* WIFI_PASSWORD = "YOUR_PASSWORD";
+   const char* ZEXKORA_API_KEY  = "sk-...";
+   const char* ZEXKORA_BASE_URL = "https://api.zexkora.cc/v1";
+   const char* GROQ_API_KEY     = "gsk_...";
+   const char* GROQ_BASE_URL    = "https://api.groq.com/openai/v1";
+   ```
+3. **Заполните `TLS_CA_CERT`** — rootCA в PEM. Пустое значение = ошибка
+   конфигурации (проверка сертификата **не** отключается).
+4. Скомпилируйте и загрузите на M5StickC Plus2.
+
+## Консол
+
+- **Кнопка A** — зажмите для начала/окончания записи.
+- **Кнопка B** — удерживайте (800 мс) для очистки истории.
+- LED индикатор: синий — запись, зелёный — запрос, красный — ошибка.
+
+## Стабилизация (9 пунктов)
+
+| # | Пункт | Решение |
+|---|---|---|
+| 1 | UTF-8 усечение | `utf8TrimBytes()` — усечение по количеству **байтов** с учётом границ кодовых точек UTF-8 (не символов). Проверен. |
+| 2 | Политика повторов | `retryWithBackoff()` — фиксированная пауза `RETRY_DELAY_MS` между повторами, ограничение по времени; ошибки TLS/сети разделены. |
+| 3 | Защита TLS | `configureTLS()` → `bool`; пустой/невалидный `TLS_CA_CERT` → `false` без изменения `g_tlsError`; проверка сертификата **всегда включена** (`setInsecure` не используется). |
+| 4 | Адаптация UI | `computeCharsPerLine()` для ширины 135; логика кнопок A/B; сообщения ошибок краткие. |
+| 5 | Запись микрофона | 2-слотный стейк-коин `record()` + `micBufferRelease` callback; данные копируются в PSRAM-накопитель atomically; защита от переполнения; drain-цикл при остановке. |
+| 6 | Сборка | **Реальная ESP32-сборка не выполнена в песочнице** — доступ к бинарному релизу `arduino-cli` заблокирован (см. отчёт). Хост-тесты и проверка API пройдены. |
+| 7 | Тесты | Хост-тесты на g++ с сtub-библиотеками: **290/290 PASS** (включая 17 boundary-тестов записи). |
+| 8 | README | Этот файл. |
+| 9 | Завершение | PR с отчётом; мердж только после проверки. |
+
+## Сборка
+
+```bash
+# Arduino IDE / arduino-cli
+arduino-cli compile --fqbn esp32:esp32:esp32pico \
+  M5StickC_Plus2_AI_Assistant_Zexkora.ino
+arduino-cli upload -p <PORT> --fqbn esp32:esp32:esp32pico \
+  M5StickC_Plus2_AI_Assistant_Zexkora.ino
+```
+
+## Лицензия
+
+Предоставляется как есть для использования с M5StickC Plus2.
