@@ -1072,6 +1072,41 @@ static void test_recording_race() {
     g_recOut = nullptr;
     g_recStage = nullptr;
   }
+
+  // 6.8.5: Защита от повторного старта (restart guard).
+  // recordAudio() начинит цикл, когда g_recording уже true — должна вернуть
+  // false, не затрагивая активную запись, и не менять счётчики/stage.
+  {
+    g_recording = true;  // активная запись (симуляция: кто-то уже записывает)
+    g_recStageFree.store(0b11, std::memory_order_release);  // чистое состояние
+    M5.BtnA.release();
+    PsramVector out;
+    // recordAudio() должен незамедлительно вернуть false и оставить всё как есть.
+    bool recOk = recordAudio(out);
+    CHECK(recOk == false, "restart: recordAudio() returns false while recording");
+    CHECK(g_recording == true, "restart: active recording not disturbed (flag stays true)");
+    CHECK(out.size() == 0, "restart: no output produced by rejected call");
+    CHECK(g_recOut == nullptr, "restart: g_recOut untouched by rejected call");
+    CHECK(g_recStage == nullptr, "restart: g_recStage untouched by rejected call");
+    CHECK(g_recStageFree.load(std::memory_order_acquire) == 0b11, "restart: stageFree untouched");
+    // После остановки активной записи можно стартовать снова.
+    g_recording = false;
+    fakeMillis = 0;
+    M5.Mic.fillSeq_ = 0; M5.Mic.doneLens_.clear();
+    PsramVector out2;
+    std::promise<bool> p; std::future<bool> f = p.get_future();
+    std::thread t([&]() { p.set_value(recordAudio(out2)); });
+    bool pressed = false;
+    while (f.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+      M5.Mic.completePending();
+      if (!pressed && M5.Mic.fillSeq_ >= 8) { M5.BtnA.press(); pressed = true; }
+      std::this_thread::yield();
+    }
+    t.join();
+    CHECK(f.get() == true, "restart: fresh recording after stop succeeds");
+    CHECK(out2.size() >= 8 * REC_BLOCK_BYTES, "restart: fresh recording captured data");
+    CHECK(g_recording == false, "restart: recording flag cleared after fresh start");
+  }
 }
 
 // =========================================================================

@@ -3,8 +3,8 @@
  *  STT:  WAV -> Groq    /audio/transcriptions (WHISPER_MODEL) -> текст
  *  Чат:  текст -> Zexkora /chat/completions (CHAT_MODEL)     -> ответ
  *  ESP32-PICO-V3-02 (2 МБ PSRAM), ST7789v2 135x240, микрофон SPM1423 (I2S),
- *  кнопки A/B, буззер. M5Unified 0.3.1 (объект M5), ArduinoJson 6.x/7.x,
- *  Arduino-ESP32 core 2.0.17+/3.x.
+ *  кнопки A/B, буззер. M5Unified 0.3.1 (объект M5), M5GFX 0.3.1,
+ *  ArduinoJson 7.x, Arduino-ESP32 core 3.3.x.
  *  HTTPClient: begin(client, url) + POST(payload, size). POST() возвращает
  *  HTTP-код: >0 — статус, <0 — ошибка сети.
  * ============================================================================ */

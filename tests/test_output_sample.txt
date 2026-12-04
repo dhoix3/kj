@@ -23,13 +23,13 @@ stubs:   /home/user/kj/tests/stubs
 [TLS] test: ОШИБКА КОНФИГУРАЦИИ — TLS_CA_CERT отсутствует или некорректен.
 === 5. WAV ===
 === 6. Запись микрофона ===
-[rec] stop reason=button/max fullBlocks=51 partial=0 bytes=52224 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=50 partial=0 bytes=51200 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=3 partial=0 bytes=3072 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=312 partial=512 bytes=320000 stageFree=0x3
 [rec] stop reason=stall fullBlocks=0 partial=0 bytes=0 stageFree=0x0
 [rec] stop reason=button/max fullBlocks=11 partial=0 bytes=11264 stageFree=0x3
 === 6.6 Границы записи микрофона ===
-[rec] stop reason=button/max fullBlocks=1 partial=0 bytes=1024 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=2 partial=0 bytes=2048 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=3 partial=0 bytes=3072 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=5 partial=0 bytes=5120 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=6 partial=0 bytes=6144 stageFree=0x3
@@ -38,19 +38,20 @@ stubs:   /home/user/kj/tests/stubs
 [rec] stop reason=button/max fullBlocks=9 partial=0 bytes=9216 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=312 partial=512 bytes=320000 stageFree=0x3
 [rec] stop reason=stall fullBlocks=0 partial=0 bytes=0 stageFree=0x0
-[rec] stop reason=button/max fullBlocks=4 partial=0 bytes=4096 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=3 partial=0 bytes=3072 stageFree=0x3
 === 6.7 Гонка callback (callback в течение record()) ===
 [rec] stop reason=button/max fullBlocks=5 partial=0 bytes=5120 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=6 partial=0 bytes=6144 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=20 partial=0 bytes=20480 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=8 partial=0 bytes=8192 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=3 partial=0 bytes=3072 stageFree=0x3
-[rec] stop reason=button/max fullBlocks=11 partial=0 bytes=11264 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=40 partial=0 bytes=40960 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=5 partial=0 bytes=5120 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=312 partial=512 bytes=320000 stageFree=0x3
 [rec] stop reason=button/max fullBlocks=6 partial=0 bytes=6144 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=9 partial=0 bytes=9216 stageFree=0x3
 === 7. computeCharsPerLine ===
 
-=== ИТОГ: pass=322 fail=0 ===
+=== ИТОГ: pass=331 fail=0 ===
 
 === ALL TESTS PASSED ===
