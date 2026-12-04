@@ -20,14 +20,18 @@
 | Плата | M5StickC Plus2 (ESP32-PICO-V3-02, 2 МБ PSRAM) |
 | Экран | ST7789v2 135×240 |
 | Микрофон | SPM1423 (I2S) |
-| Core | Arduino-ESP32 2.0.17+ / 3.x |
+| Core | Arduino-ESP32 **3.3.x** (проверено: board `m5stack_stickc_plus2` есть в boards.txt 3.2.0 и 3.3.12) |
 | Library | **M5Unified 0.3.1** (обязательно) |
 | JSON | ArduinoJson 6.x/7.x |
 
 ## Установка
 
-1. Установите Arduino-ESP32 core (2.0.17+ или 3.x) и библиотеку **M5Unified
+1. Установите Arduino-ESP32 core **3.3.x** и библиотеку **M5Unified
    version 0.3.1** (не новее! API `M5.Mic` изменился после 0.3.1).
+
+   **Версия core:** Arduino-ESP32 **3.3.x** (3.x). Board M5StickC Plus2
+   (`esp32:esp32:m5stack_stickc_plus2`) присутствует в `boards.txt` core 3.2.0
+   и 3.3.12. Совместимость с 2.0.17 **не проверялась** — используйте 3.3.x.
 2. Откройте `M5StickC_Plus2_AI_Assistant_Zexkora.ino` и впишите свои ключи:
    ```cpp
    const char* WIFI_SSID     = "YOUR_SSID";
@@ -63,13 +67,56 @@
 
 ## Сборка
 
+### Windows 11 (Arduino CLI)
+
+1. **Установите Arduino CLI** (один файл, без установки):
+   ```powershell
+   # Скачать с https://arduino.github.io/arduino-cli/latest/
+   # arduino-cli_<ver>_Windows_64bit.zip → разархивируйте, добавить в PATH
+   arduino-cli version
+   ```
+2. **Добавьте ESP32 core:**
+   ```powershell
+   arduino-cli core update-index
+   arduino-cli core install esp32:esp32
+   ```
+3. **Установите библиотеки** (вручную через Arduino CLI или IDE):
+   - **M5Unified 0.3.1** (обязательно — API `M5.Mic` изменился после 0.3.1):
+     ```powershell
+     # Скопируйте M5Unified-0.3.1/src в <sketchbook>/libraries/M5Unified/
+     ```
+   - **ArduinoJson** (6.x/7.x): `arduino-cli lib install ArduinoJson`
+4. **Соберите** (FQBN M5StickC Plus2 — `esp32:esp32:m5stack_stickc_plus2`, core 3.3.x):
+   ```powershell
+   arduino-cli compile --fqbn esp32:esp32:m5stack_stickc_plus2 M5StickC_Plus2_AI_Assistant_Zexkora.ino
+   ```
+   (Команда в одну строку — в PowerShell `\` не является переносом строки.)
+5. **Загрузите** (замените PORT):
+   ```powershell
+   arduino-cli upload -p COM5 --fqbn esp32:esp32:m5stack_stickc_plus2 M5StickC_Plus2_AI_Assistant_Zexkora.ino
+   ```
+
+### Проверка результата
+- Компилят должен завершиться без ошибок (может быть warning о PSRAM — нормально).
+- После загрузки смотрите монитор Serial 115200.
+- Подробная аппаратная проверка: **`HARDWARE_VERIFICATION.md`**.
+
+## Тесты
+
+Хостовые тесты (g++) проверяют логику скетча: UTF-8, TLS, повторы, UI, запись
+микрофона, WAV, гонка callback. **Это НЕ ESP32-сборка** — проверяет бизнес-логику,
+не драйверы.
+
 ```bash
-# Arduino IDE / arduino-cli
-arduino-cli compile --fqbn esp32:esp32:esp32pico \
-  M5StickC_Plus2_AI_Assistant_Zexkora.ino
-arduino-cli upload -p <PORT> --fqbn esp32:esp32:esp32pico \
-  M5StickC_Plus2_AI_Assistant_Zexkora.ino
+# Запуск из чистого клона
+bash tests/run_tests.sh
 ```
+
+- Тесты и stub-файлы: `tests/test_main.cpp`, `tests/stubs/`.
+- Одна команда: `bash tests/run_tests.sh` (требует g++ и pthread).
+- Результат: 321/321 PASS.
+- Stub `M5Unified.h` моделирует контракт 0.3.1 (2-слот, callback), включая
+  режим `syncCallback_` для тестирования гонки callback в течение `record()`.
 
 ## Лицензия
 

@@ -1,0 +1,60 @@
+=== Сборка хост-тестов ===
+sketch:  /tmp/kj_clean/M5StickC_Plus2_AI_Assistant_Zexkora.ino
+test:    /tmp/kj_clean/tests/test_main.cpp
+stubs:   /tmp/kj_clean/tests/stubs
+/tmp/kj_clean/tests/test_main.cpp: In function 'void test_recording()':
+/tmp/kj_clean/tests/test_main.cpp:397:10: warning: unused variable 'recOk' [-Wunused-variable]
+  397 |     bool recOk = f.get();
+      |          ^~~~~
+
+=== Запуск тестов ===
+=== 1. UTF-8 обрезка ===
+=== 2. Перенос текста ===
+=== 3. Политика повторов ===
+=== 4. Retry интеграция + история ===
+[wav] size=8144 dataLen=8100 header=ok
+[wav] size=8144 dataLen=8100 header=ok
+[STT]  Распознано: привет
+[wav] size=144 dataLen=100 header=ok
+[wav] size=144 dataLen=100 header=ok
+[STT]  Распознано: привет
+[wav] size=144 dataLen=100 header=ok
+[wav] size=144 dataLen=100 header=ok
+[STT]  Распознано: привет
+[wav] size=144 dataLen=100 header=ok
+[wav] size=144 dataLen=100 header=ok
+[wav] size=144 dataLen=100 header=ok
+[TLS] test: ОШИБКА КОНФИГУРАЦИИ — TLS_CA_CERT отсутствует или некорректен.
+=== 5. WAV ===
+=== 6. Запись микрофона ===
+[rec] stop reason=button/max fullBlocks=51 partial=0 bytes=52224 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=3 partial=0 bytes=3072 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=312 partial=512 bytes=320000 stageFree=0x3
+[rec] stop reason=timeout fullBlocks=0 partial=0 bytes=0 stageFree=0x2
+[rec] stop reason=button/max fullBlocks=11 partial=0 bytes=11264 stageFree=0x3
+=== 6.6 Границы записи микрофона ===
+[rec] stop reason=button/max fullBlocks=2 partial=0 bytes=2048 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=3 partial=0 bytes=3072 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=6 partial=0 bytes=6144 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=6 partial=0 bytes=6144 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=6 partial=0 bytes=6144 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=6 partial=0 bytes=6144 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=10 partial=0 bytes=10240 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=312 partial=512 bytes=320000 stageFree=0x3
+[rec] stop reason=timeout fullBlocks=0 partial=0 bytes=0 stageFree=0x2
+[rec] stop reason=button/max fullBlocks=5 partial=0 bytes=5120 stageFree=0x3
+=== 6.7 Гонка callback (callback в течение record()) ===
+[rec] stop reason=button/max fullBlocks=6 partial=0 bytes=6144 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=7 partial=0 bytes=7168 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=21 partial=0 bytes=21504 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=9 partial=0 bytes=9216 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=4 partial=0 bytes=4096 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=8 partial=0 bytes=8192 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=7 partial=0 bytes=7168 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=312 partial=512 bytes=320000 stageFree=0x3
+[rec] stop reason=button/max fullBlocks=6 partial=0 bytes=6144 stageFree=0x3
+=== 7. computeCharsPerLine ===
+
+=== ИТОГ: pass=321 fail=0 ===
+
+=== ALL TESTS PASSED ===
