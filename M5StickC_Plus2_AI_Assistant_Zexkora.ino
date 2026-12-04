@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <new>
+#include <atomic>
 #include <esp_heap_caps.h> // heap_caps_malloc (PSRAM)
 
 // ========================= КОНФИГУРАЦИЯ (ключи вписывает пользователь) =========================
@@ -39,7 +40,7 @@ const char* WHISPER_MODEL    = "whisper-large-v3-turbo";
 // Заполните rootCA PEM-строкой (например, DigiCert/Let's Encrypt).
 // Пустое значение = ПОДСТАВКА ОШИБКИ КОНФИГУРАЦИИ при использовании API
 // (безопасность: проверка сертификата НЕ отключается silently).
-const char* TLS_CA_CERT     = "";
+String TLS_CA_CERT = "";   // заполните PEM rootCA; пустое = ошибка конфигурации
 
 const char* SYSTEM_PROMPT =
     "You are a concise voice assistant. Answer briefly, 2-3 short sentences.";
@@ -54,6 +55,8 @@ constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 15000;      // таймаут по�
 constexpr uint32_t WIFI_RETRY_MS = 30000;                // пауза между авто-подключениями
 constexpr uint32_t IDLE_SLEEP_MS = 60000;                // «сон» через 60 с бездействия
 constexpr uint32_t BTN_LONGPRESS_MS = 800;               // удержание кнопки B для очистки
+constexpr uint32_t RETRY_DELAY_MS = 1200;                // пауза между повторами запроса
+constexpr uint32_t REC_STALL_MS = 3000;                  // таймаут без прогресса записи (блок не освобождается)
 // Мин. запись: 0.25 с. SAMPLE_RATE * sizeof(int16_t) / 4 = 16000*2/4 = 8000 байт
 constexpr uint32_t MIC_MIN_BYTES = SAMPLE_RATE * sizeof(int16_t) / 4; // 0.25 с
 
@@ -68,17 +71,19 @@ static const char BOUNDARY[] = "----M5StickCPlus2Boundary";
 
 // Состояния и глобальные переменные
 enum AppState { ST_IDLE, ST_RECORDING, ST_SENDING, ST_SLEEP };
-static AppState g_state = ST_IDLE;
-static String   g_status, g_response, g_lastError;
-static std::vector<String> g_lines;   // ответ, разбитый на ряды
-static size_t   g_scroll = 0;         // сдвиг при прокрутке (в рядах)
-static uint32_t g_lastActivity = 0;   // мгновение последнего действия
-static bool     g_recording = false;  // флаг активной записи (защита от повтора)
-static bool     g_tlsError = false;   // ошибка конфигурации TLS (CA не задан)
+AppState g_state = ST_IDLE;
+String   g_status, g_response, g_lastError;
+std::vector<String> g_lines;   // ответ, разбитый на ряды
+size_t   g_scroll = 0;         // сдвиг при прокрутке (в рядах)
+uint32_t g_lastActivity = 0;   // мгновение последнего действия
+bool     g_recording = false;  // флаг активной записи (защита от повтора)
+bool     g_tlsError = false;   // ошибка конфигурации TLS (CA не задан)
+
+int      g_lastHttpCode = -1;  // последний HTTP-код (-1 = ошибка сети): для политики повторов
 
 // История диалога: каждое сообщение = {role, content}. Не хранит ключи/пароли.
 struct Msg { String role; String content; };
-static std::vector<Msg> g_history;
+std::vector<Msg> g_history;
 
 // Аллокатор, предпочитающий PSRAM: WAV и multipart-тело не должны
 // плодиться во внутреннем HEAP ESP32 — иначе OOM.
@@ -107,6 +112,13 @@ struct PsramAllocator {
 };
 using PsramVector = std::vector<uint8_t, PsramAllocator>;
 
+// --- Запись микрофона: 2-слотный стейк-коин + callback ---
+static PsramVector* g_recOut = nullptr;    // накопитель (PSRAM)
+static PsramVector* g_recStage = nullptr;  // буфер стадии 2 × REC_BLOCK_BYTES (PSRAM)
+static size_t     g_recMax = 0;
+std::atomic<uint32_t> g_recReady{0};      // байт скопировано в накопитель (callback)
+std::atomic<uint8_t>   g_recStageFree{0b11}; // свободные этапы стадии (битовый mask)
+
 // Подключение к Wi-Fi (с таймаутом)
 bool connectWiFi() {
   WiFi.mode(WIFI_STA); WiFi.disconnect(false); delay(100);
@@ -126,8 +138,24 @@ bool connectWiFi() {
 
 // --- UI: заголовок, индикаторы, экран ---
 // Ширина/высота после setRotation(1): 135 x 240. Используем реальные размеры.
-static int32_t g_dispW = 135, g_dispH = 240;
+int32_t g_dispW = 135, g_dispH = 240;
 void syncDisplaySize() { g_dispW = M5.Display.width(); g_dispH = M5.Display.height(); }
+
+// Количество символов в строке для реальной ширины дисплея.
+// Использует мерную строку 10 символов — стабильная оценка ширины символа.
+size_t computeCharsPerLine() {
+  int32_t w = g_dispW;
+  if (w <= 0) return CHARS_PER_LINE;  // fallback, если размеры неизвестны
+  M5.Display.setTextSize(1);  // текущий размер шрифта
+  int w10 = M5.Display.getTextWidth("MMMMMMMMMM");  // 10 символов — стабильная оценка
+  if (w10 <= 0) return CHARS_PER_LINE;
+  int cw = w10 / 10;  // приблизительная ширина символа
+  if (cw <= 0) return CHARS_PER_LINE;
+  size_t n = (size_t)((w - (int32_t)MARGIN_X * 2) / cw);
+  if (n < 8) n = 8;    // минимум — строка не должна быть пустой
+  if (n > 64) n = 64;  // безопасный максимум
+  return n;
+}
 
 void drawHeader() {
   M5.Display.setTextSize(1); M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
@@ -182,15 +210,34 @@ void setStatus(const String& text) { g_status = text; drawScreen(); }
 // UTF-8-aware разбиение: работает по кодовым точкам, не по байтам (кириллица).
 // Подсчитывает символы (кодовые точки), корректно обрабатывает пробелы и
 // переводы строки, не обрезает многобайтовые символы пополам.
+static size_t utf8CharLen(uint8_t c) {
+  return (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0) ? 2 : ((c & 0xF0) == 0xE0) ? 3 : 4;
+}
+
 size_t utf8Len(const String& s) {
   size_t n = 0;
   for (size_t i = 0; i < s.length(); ) {
-    uint8_t c = (uint8_t)s[i];
-    size_t len = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0) ? 2 : ((c & 0xF0) == 0xE0) ? 3 : 4;
-    if (i + len > s.length()) len = 1;
+    size_t len = utf8CharLen((uint8_t)s[i]);
+    if (i + len > s.length()) len = 1;  // защита от обрезанного символа
     i += len; n++;
   }
   return n;
+}
+
+// Обрезка строки до maxBytes БАЙТ без разрыва UTF-8-символа.
+// Учитывает длину в БАЙТАХ (не в символах): накапливает целые кодовые точки,
+// пока следующий символ укладывается в maxBytes — не разрезает многобайтовые
+// символы (кириллица = 2 Б, эмодзи = 4 Б). Если в окне maxBytes нет ни одного
+// целого символа — возвращает пустую строку.
+String utf8TrimBytes(const String& s, size_t maxBytes) {
+  size_t i = 0;
+  while (i < s.length()) {
+    size_t len = utf8CharLen((uint8_t)s[i]);
+    if (i + len > s.length()) break;  // обрезанный символ в конце — игнорируем
+    if (i + len > maxBytes) break;    // следующий символ не влезает — стоп
+    i += len;
+  }
+  return s.substring(0, i);
 }
 
 std::vector<String> wrapText(const String& text, size_t maxChars) {
@@ -199,9 +246,9 @@ std::vector<String> wrapText(const String& text, size_t maxChars) {
   String cur;
   size_t curLen = 0;  // количество кодовых точек в cur
   for (size_t i = 0; i < text.length(); ) {
-    uint8_t c = (uint8_t)text[i];
-    size_t len = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0) ? 2 : ((c & 0xF0) == 0xE0) ? 3 : 4;
+    size_t len = utf8CharLen((uint8_t)text[i]);
     if (i + len > text.length()) len = 1;  // защита от обрезанного символа
+    uint8_t c = (uint8_t)text[i];
     // Перевод строки — завершаем текущую строку явно
     if (c == '\n') {
       if (!cur.isEmpty()) { lines.push_back(cur); cur = ""; curLen = 0; }
@@ -234,7 +281,7 @@ void displayResponse() { drawScreen(); }
 
 void setResponse(const String& text) {
   g_response = text;
-  g_lines = wrapText(text, CHARS_PER_LINE);
+  g_lines = wrapText(text, computeCharsPerLine());
   g_scroll = 0;
   displayResponse();
 }
@@ -298,12 +345,39 @@ void drawRecordingUI(uint32_t elapsedMs, int rms) {
 // (слот освобождается, isRecording() уменьшается). Читаем буфер ТОЛЬКО по
 // подтверждённым блокам — иначе читаем недописанные/нулевые данные.
 // Микрофон и буззер — один аудиопорт.
+// Вызывается capture-задачей, когда переданный record() буфер полностью
+// записан: с этого момента данные в data безопасны для чтения. callback
+// копирует данные в накопитель и освобождает этап стадии. Не выполняет
+// тяжёлой работы и не блокируется — только memcpy и atomic-счётчики.
+static void micBufferRelease(void* args, void* data, size_t length) {
+  (void)args;
+  if (!g_recOut || !g_recStage || length == 0) return;
+  uint32_t ready = g_recReady.load(std::memory_order_relaxed);
+  if (ready >= g_recMax || (size_t)ready + length > g_recMax) {
+    // Защита от переполнения накопителя — блок игнорируется, этап освобождается.
+  } else {
+    memcpy(g_recOut->data() + ready, data, length);
+    g_recReady.store(ready + (uint32_t)length, std::memory_order_release);
+  }
+  // Освобождаем этап стадии, который был передан в record().
+  int half = ((const uint8_t*)data == g_recStage->data()) ? 0 : 1;
+  g_recStageFree.fetch_or((uint8_t)(1 << half), std::memory_order_acq_rel);
+}
+
+// Запись с микрофона (I2S, SPM1423). out — Raw PCM (16 бит, моно) на PSRAM.
+// record() из M5Unified 0.3.1: bool record(uint8_t*, size_t array_len, uint32_t, bool);
+// array_len — в БАЙТАХ (uint8-перегрузка). Асинхронная модель: record() ставит
+// блок в очередь capture-задачи (макс. 2 слота). Блок записывается фоновой
+// задачей и становится безопасным для чтения только после micBufferRelease().
+// Главный цикл ни разу не читает буфер микрофона — только atomic-счётчики
+// g_recReady / g_recStageFree. isRecording() (0/1/2) — счётчик занятых слотов,
+// НЕ подтверждение готовности данных; готовность — это callback.
 bool recordAudio(PsramVector& out) {
   if (g_recording) return false;  // защита от повторного старта
   g_recording = true;
   beep(1);  // сигнал о старте записи
   M5.Speaker.end();
-  if (!M5.Mic.begin()) {
+  if (!M5.Mic.isEnabled() || !M5.Mic.begin()) {
     M5.Speaker.begin();
     g_recording = false;
     setResponse("Не удалось запустить микрофон");
@@ -317,47 +391,91 @@ bool recordAudio(PsramVector& out) {
     setResponse("Не хватает памяти для записи");
     return false;
   }
-  size_t filled = 0;          // запланировано байт (записали в очередь)
+  // Буфер стадии: 2 этапа по REC_BLOCK_BYTES (по одному на слот M5Unified).
+  // В PSRAM — чисто стековыми не быть (ESP32 ~8 КБ стека).
+  static PsramVector stage;
+  try {
+    if (stage.capacity() < REC_BLOCK_BYTES * 2) stage.resize(REC_BLOCK_BYTES * 2);
+  } catch (const std::bad_alloc&) {
+    M5.Mic.end(); M5.Speaker.begin(); g_recording = false;
+    setResponse("Не хватает памяти для записи");
+    return false;
+  }
+  // Контекст callback + сброс счётчиков (callback настраивается до первого record()).
+  g_recOut = &out;
+  g_recStage = &stage;
+  g_recMax = maxBytes;
+  g_recReady.store(0, std::memory_order_release);
+  g_recStageFree.store(0b11, std::memory_order_release);
+  M5.Mic.setBufferReleaseCallback(nullptr, micBufferRelease);
+
   uint32_t start = millis();
-  bool finish = false;
-  bool armed = false;         // игнорируем первое нажатие A (это нажатие, что запустило запись)
-  M5.update();                // фиксируем состояние кнопок до первого опроса
-  while (!finish && (millis() - start) < MAX_RECORD_SECONDS * 1000UL) {
-    // Кнопка A: повторное нажатие — завершить запись (только после armaции)
-    if (armed && M5.BtnA.wasPressed()) finish = true;
-    armed = true;
-    while (filled < maxBytes && M5.Mic.isRecording() < 2) {
-      size_t chunk = maxBytes - filled;
+  bool stop = false;
+  bool stall = false;
+  uint32_t lastChangeMs = millis();
+  size_t lastReady = 0, lastMask = 0b11;
+  M5.update();  // фиксируем состояние кнопок до первого опроса
+  while (!stop && (millis() - start) < MAX_RECORD_SECONDS * 1000UL) {
+    // Кнопка A: edge (wasPressed) — второе нажатие завершит запись.
+    // Первое нажатие (старт) уже поглощено в loop() до вызова записи.
+    if (M5.BtnA.wasPressed()) stop = true;
+    // Подача новых заявок: максимум 2 в перелёте (2 слота M5Unified),
+    // пока в накопитель ещё есть место.
+    uint8_t freeMask = g_recStageFree.load(std::memory_order_acquire);
+    size_t ready = g_recReady.load(std::memory_order_acquire);
+    if (freeMask != 0 && ready < maxBytes) {
+      int half = (freeMask & 1) ? 0 : 1;
+      uint8_t* dst = stage.data() + (size_t)half * REC_BLOCK_BYTES;
+      size_t chunk = maxBytes - ready;
       if (chunk > REC_BLOCK_BYTES) chunk = REC_BLOCK_BYTES;
-      if (!M5.Mic.record(out.data() + filled, chunk, SAMPLE_RATE, false))
-        break;  // слот занят — попробуем позже
-      filled += chunk;
+      if (M5.Mic.record(dst, chunk, SAMPLE_RATE, false)) {
+        g_recStageFree.fetch_and((uint8_t)~(1 << half), std::memory_order_acq_rel);
+      }
+      // false = оба слота заняты или захват не удалось — попробуем позже.
     }
-    // Индикатор уровня: читаем только подтверждённые (завершённые) блоки.
-    // isRecording() = число занятых слотов; каждый занятый слот — блок до
-    // REC_BLOCK_BYTES, который ещё не завершён. Безопасная зона — хвост.
-    size_t busy = (size_t)M5.Mic.isRecording() * REC_BLOCK_BYTES;
-    size_t safe = (filled > busy) ? filled - busy : 0;
-    size_t rStart = (safe > REC_BLOCK_BYTES) ? safe - REC_BLOCK_BYTES : 0;
-    int rms = (safe > rStart) ? computeRms(out.data() + rStart, safe - rStart) : 0;
+    if (ready >= maxBytes) break;  // весь максимум записан — завершаем запись
+    // Индикатор уровня: ТОЛЬКО завершённые данные (g_recReady).
+    size_t rStart = (ready > REC_BLOCK_BYTES) ? ready - REC_BLOCK_BYTES : 0;
+    int rms = (ready > rStart) ? computeRms(out.data() + rStart, ready - rStart) : 0;
     drawRecordingUI(millis() - start, rms);
+    // Проверка застоя: есть выданные блоки, но они не освобождаются.
+    if (g_recStageFree.load(std::memory_order_acquire) != lastMask ||
+        g_recReady.load(std::memory_order_acquire) != lastReady) {
+      lastMask = g_recStageFree.load(std::memory_order_acquire);
+      lastReady = g_recReady.load(std::memory_order_acquire);
+      lastChangeMs = millis();
+    } else if ((millis() - lastChangeMs) > REC_STALL_MS &&
+               g_recStageFree.load(std::memory_order_acquire) != 0b11) {
+      stall = true;
+      break;
+    }
     M5.update(); delay(8);
   }
-  // Дождёмся завершения всех capture-задач с таймаутом (защита от зависания)
+  // Дождёмся завершения всех выданных блоков (drain) с таймаутом.
+  // Без этого end() бросит незавершённые заявки без callback — потеря данных.
   uint32_t wstart = millis();
-  while (M5.Mic.isRecording() > 0 && (millis() - wstart) < REC_FINISH_TIMEOUT_MS) {
+  while (g_recStageFree.load(std::memory_order_acquire) != 0b11 &&
+         (millis() - wstart) < REC_FINISH_TIMEOUT_MS) {
     M5.update(); delay(2);
   }
-  bool drained = (M5.Mic.isRecording() == 0);  // все запланированные блоки записаны
+  bool drained = (g_recStageFree.load(std::memory_order_acquire) == 0b11);
   M5.Mic.end();
+  M5.Mic.setBufferReleaseCallback(nullptr, nullptr);  // снимаем callback после end()
   M5.Speaker.begin();  // возвращаем буззер
-  out.resize(filled);
+  size_t finalBytes = g_recReady.load(std::memory_order_acquire);
+  out.resize(finalBytes);
+  g_recOut = nullptr;
+  g_recStage = nullptr;
   g_recording = false;
+  if (stall) {
+    setResponse("Микрофон не даёт данных (застой)");
+    return false;
+  }
   if (!drained) {
     setResponse("Запись не завершена (таймаут). Повторите");
     return false;
   }
-  if (filled < MIC_MIN_BYTES) {
+  if (finalBytes < MIC_MIN_BYTES) {
     setResponse("Запись пуста — зажмите кнопку A дольше");
     return false;
   }
@@ -426,16 +544,30 @@ String apiErrorString(const char* service, int httpCode, const String& body) {
   return String(service) + ": ошибка " + String(httpCode) + ": " + body.substring(0, 80);
 }
 
-// Настройка TLS-клиента: проверка сертификата. Если rootCA не задан —
-// явная ошибка конфигурации (НЕ silent insecure). Ключи/пароли не выводятся.
-void configureTLS(WiFiClientSecure& wcs, const char* service) {
-  if (TLS_CA_CERT && TLS_CA_CERT[0] != '\0') {
-    wcs.setCACert(TLS_CA_CERT);   // production: проверка сертификата
-  } else {
-    // Незаметно отключать проверку НЕЛЬЗЯ. Сообщаем явную ошибку конфигурации.
-    g_tlsError = true;
-    Serial.printf("[TLS] %s: ОШИБКА КОНФИГУРАЦИИ — TLS_CA_CERT не задан. Установите корневой сертификат.\n", service);
+// Проверка конфигурации TLS: корневой сертификат задан и является PEM.
+bool tlsConfigValid() {
+  return TLS_CA_CERT.length() > 0 &&
+         strstr(TLS_CA_CERT.c_str(), "-----BEGIN CERTIFICATE-----") != nullptr;
+}
+
+// Настройка TLS-клиента: применяет корневой сертификат. Валидация конфигурации
+// (CA задан + PEM) делается в setup()/tlsConfigValid() — если она пройдена,
+// запрос отправляется с проверкой сертификата. Если нет — API-вызовы блокируются
+// по g_tlsError ДО отправки (а configureTLS возвращает false — abort перед POST).
+// Никогда не отключать проверку (setInsecure). Ключи/пароли не выводятся.
+// При невалидной конфигурации (CA отсутствует или не PEM) возвращает false —
+// API-вызов должен НЕ формировать запрос (abort перед отправкой). Никогда не
+// отключает проверку сертификата (setInsecure). Ключи/пароли не выводятся.
+// g_tlsError здесь не меняет — это глобальный флаг конфигурации, который ставится
+// в setup() и блокирует processUtterance на входе; его переписывание здесь
+// сломало бы цикл повторов при 429/5xx/сетевых ошибках.
+bool configureTLS(WiFiClientSecure& wcs, const char* service) {
+  if (!tlsConfigValid()) {
+    Serial.printf("[TLS] %s: ОШИБКА КОНФИГУРАЦИИ — TLS_CA_CERT отсутствует или некорректен.\n", service);
+    return false;   // запрос НЕ отправляется
   }
+  wcs.setCACert(TLS_CA_CERT.c_str());   // production: проверка сертификата
+  return true;
 }
 
 // Распознавание речи: WAV -> multipart/form-data POST в Groq
@@ -453,16 +585,22 @@ bool transcribeAudio(const PsramVector& pcm, String& text) {
     return false;
   }
   WiFiClientSecure wcs;
-  configureTLS(wcs, service);
+  if (!configureTLS(wcs, service)) {   // CA невалидны — запрос не отправляем
+    g_lastError = String(service) + ": ошибка TLS — настройте TLS_CA_CERT";
+    g_lastHttpCode = -2;  // отлично от HTTP-кодов: локальная ошибка конфигурации
+    return false;
+  }
   HTTPClient http;
   if (!http.begin(wcs, url)) {
     g_lastError = "Не удалось начать HTTP-запрос (STT)";
+    g_lastHttpCode = -3;
     return false;
   }
   http.setTimeout(HTTP_TIMEOUT_MS);
   http.addHeader("Authorization", "Bearer " + String(GROQ_API_KEY));
   PsramVector body = buildMultipartBody(wav, WHISPER_MODEL);
   int code = http.POST(body.data(), body.size());
+  g_lastHttpCode = code;
   String resp = http.getString(); http.end();
   if (code < 0) {
     g_lastError = String(service) + " STT: ошибка сети/DNS: " + http.errorToString(code);
@@ -489,6 +627,14 @@ void pushHistory(const String& role, const String& content) {
   g_history.push_back({role, c});
 }
 
+// Политика повторов HTTP: повтор только для временных/сетевых ошибок.
+bool shouldRetryHttp(int httpCode) {
+  if (httpCode < 0) return true;            // ошибка сети/DNS
+  if (httpCode == 429) return true;        // превышен лимит
+  if (httpCode >= 500 && httpCode < 600) return true;  // временные ошибки сервера
+  return false;                            // постоянные ошибки — без повтора
+}
+
 // Генерация ответа: text -> JSON POST в Zexkora (/chat/completions).
 // Собирает систему + историю + текущий вопрос. reasoning_content игнорируется.
 bool chatWithAI(const String& question, String& answer) {
@@ -499,10 +645,15 @@ bool chatWithAI(const String& question, String& answer) {
   }
   String url = String(ZEXKORA_BASE_URL) + "/chat/completions";
   WiFiClientSecure wcs;
-  configureTLS(wcs, service);
+  if (!configureTLS(wcs, service)) {   // CA невалидны — запрос не отправляем
+    g_lastError = String(service) + ": ошибка TLS — настройте TLS_CA_CERT";
+    g_lastHttpCode = -2;  // отлично от HTTP-кодов: локальная ошибка конфигурации
+    return false;
+  }
   HTTPClient http;
   if (!http.begin(wcs, url)) {
     g_lastError = "Не удалось начать HTTP-запрос (AI)";
+    g_lastHttpCode = -3;
     return false;
   }
   http.setTimeout(HTTP_TIMEOUT_MS);
@@ -549,6 +700,7 @@ bool chatWithAI(const String& question, String& answer) {
     return false;
   }
   int code = http.POST(body.data(), n);  // реальная длина JSON
+  g_lastHttpCode = code;
   String resp = http.getString(); http.end();
   if (code < 0) {
     g_lastError = String(service) + ": ошибка сети/DNS: " + http.errorToString(code);
@@ -575,22 +727,28 @@ bool processUtterance(const PsramVector& pcm) {
   }
   setStatus("Распознаю...");
   String transcript;
-  // Ограниченное количество попыток STT: повтор только для сетевых/5xx ошибок
+  // Ограниченное количество попыток STT: повтор только для сетевых/429/5xx.
+  // Постоянные ошибки (400/401/403/...) — остановка без повтора.
   for (int i = 0; i < 2; i++) {
     if (transcribeAudio(pcm, transcript)) break;
-    // 401/403 (Auth) — повтор не нужен; 429/5xx/сеть — повторим
-    if (g_lastError.indexOf("401") >= 0 || g_lastError.indexOf("403") >= 0) break;
-    if (i + 1 < 2) delay(1000);
+    if (i + 1 < 2 && shouldRetryHttp(g_lastHttpCode)) {
+      delay(RETRY_DELAY_MS);
+    } else {
+      break;  // постоянная ошибка — повтор не нужен
+    }
   }
   if (transcript.isEmpty()) { setResponse(g_lastError); return false; }
   Serial.printf("[STT]  Распознано: %s\n", transcript.c_str());
   setStatus("Думаю...");
   String answer;
-  // Ограниченное количество попыток чата: повтор только для сетевых/5xx/429
+  // Ограниченное количество попыток чата: повтор только для сетевых/429/5xx.
   for (int i = 0; i < 2; i++) {
     if (chatWithAI(transcript, answer)) break;
-    if (g_lastError.indexOf("401") >= 0 || g_lastError.indexOf("403") >= 0) break;
-    if (i + 1 < 2) delay(1000);
+    if (i + 1 < 2 && shouldRetryHttp(g_lastHttpCode)) {
+      delay(RETRY_DELAY_MS);
+    } else {
+      break;  // постоянная ошибка — повтор не нужен
+    }
   }
   if (answer.isEmpty()) { setResponse(g_lastError); return false; }
   // Успех: добавляем вопрос и ответ в историю ровно по одному разу
