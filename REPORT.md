@@ -65,7 +65,29 @@ if (M5.Mic.record(dst, chunk, SAMPLE_RATE, false)) {
 
 ## 3. Исправленные участки кода (аудиторские замечания)
 
-### `micBufferRelease` — безопасная обработка `length==0` (замечание 4)
+### `micBufferRelease` — явная проверка адресов + безопасная обработка `length==0`
+
+**Замечание 1 (последний ревью):** раньше `half = (data == stage0) ? 0 : 1` —
+неизвестный указатель默认 определялся как half 1 и освобождал случайный этап.
+**Исправлено:** явная проверка обоих допустимых адресов:
+
+```cpp
+const uint8_t* stage0 = g_recStage->data();
+const uint8_t* stage1 = g_recStage->data() + REC_BLOCK_BYTES;
+int half = -1;
+if ((const uint8_t*)data == stage0) half = 0;
+else if ((const uint8_t*)data == stage1) half = 1;
+if (half < 0) return;   // неизвестный указатель — игнорируем, этап не трогать
+```
+
+Если `data` не совпадает ни с одним — этап НЕ освобождается (не портится
+состояние свободного буфера другого слота). Тест 6.8.4 проверяет: неизвестный
+указатель (stageFree не трогаем), stage0 (half 0 освобождается), stage1 (half 1
+освобождается).
+
+**Замечание 4 (прошлый ревью):** `length==0` — этап освобождается без копирования
+(не остаётся занятым навсегда). Контракт M5Unified: `record(array_len==0)` →
+`false`, callback не вызывается; защитный путь length==0 всё равно освобождает этап.
 
 Раньше: `if (!g_recOut || !g_recStage || length == 0) return;` — ранний return
 до освобождения этапа. Если callback пришёл с `length==0` (защитный путь), этап
@@ -152,7 +174,7 @@ Serial.printf("[wav] size=%u dataLen=%u header=%s\n", ...);
 
 **Среда:** g++ -std=gnu++17 с 9 stub-библиотеками + `syncCallback_`-режим гонки.
 
-**Итог: 317/317 PASS (exit 0), стабильно на 6 прогонов.**
+**Итог: 321/321 PASS (exit 0), стабильно на 5 прогонов из чистого клона.**
 
 ### Новые тесты (6.7 — гонка callback, 6.8 — граничные случаи)
 
@@ -186,6 +208,10 @@ Serial.printf("[wav] size=%u dataLen=%u header=%s\n", ...);
 | `drain: g_recStage nulled` | `end()` гарантирует завершение callback до обнуления |
 | `drain: stageFree=0b11` | все этапы свободны после `end()` |
 | `drain: g_recording reset` | флаг сброшен |
+| `unknown-ptr: stageFree unchanged` | неизвестный указатель — этап не освобождён |
+| `unknown-ptr: no data copied` | данные не скопированы |
+| `stage0: half 0 freed` | stage0 корректно освобождает half 0 |
+| `stage1: half 1 freed` | stage1 корректно освобождает half 1 |
 
 Все существующие 290 тестов сохранены. Ожидаемые значения не менялись.
 
@@ -234,7 +260,29 @@ arduino-cli upload -p COM5 --fqbn esp32:esp32:m5stack_stickc_plus2 M5StickC_Plus
 Диагностические сообщения: `[rec] stop reason=... blocks=N bytes=M stageFree=0xX`,
 `[wav] header=ok|BAD`, `[STT] Распознано: ...`.
 
-## 8. Ограничения
+## 8. Тесты в репозитории
+
+Тесты и stub-файлы перенесены в `tests/` для независимого воспроизведения:
+
+- `tests/test_main.cpp` — хост-тестный харнесс (321 CHECK).
+- `tests/stubs/*.h` — 9 stub-заголовков (Arduino, M5Unified, WiFi, HTTPClient,
+  ArduinoJson, ESP32 heap).
+- `tests/run_tests.sh` — одна документированная команда запуска.
+- `tests/test_output_sample.txt` — пример полного вывода.
+
+**Запуск из чистого клона:**
+```bash
+git clone <repo> && cd <repo>
+bash tests/run_tests.sh
+```
+
+**Стоб не подменяет реальный контракт M5Unified:** stub `M5Unified.h` моделирует
+фактический контракт 0.3.1 (2 слота, callback с тем же `data`/`length`, `end()`
+без callback для dropped requests). Режим `syncCallback_` явно документирован как
+модель documented worst-case гонки (callback в течение record()), описанного в
+исходном коде M5Unified 0.3.1.
+
+## 9. Ограничения
 
 - Реальная ESP32-сборка и upload не выполнены в песочнице (см. п. 6).
 - Хост-тесты используют stub-библиотеки — проверяют логику, не драйверы.
@@ -257,6 +305,8 @@ ESP32-сборка невозможна в песочнице — инструк
 - `README.md` — инструкция сборки для Windows 11.
 - `REPORT.md` — этот отчёт.
 - `HARDWARE_VERIFICATION.md` — инструкция аппаратной проверки.
-- `/tmp/test_main.cpp` (не в репозитории) — 16 новых тестов гонки.
-- `/tmp/stubs/M5Unified.h` (не в репозитории) — режим `syncCallback_` для
-  моделирования гонки.
+- `tests/test_main.cpp` — хост-тестный харнесс (321 CHECK), включая тесты
+  6.7 (гонка) и 6.8 (граничные случаи).
+- `tests/stubs/M5Unified.h` — stub с режимом `syncCallback_` для моделирования гонки.
+- `tests/run_tests.sh` — команда запуска.
+- `tests/test_output_sample.txt` — пример вывода.
