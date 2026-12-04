@@ -1,0 +1,62 @@
+#pragma once
+#include <string.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <new>
+#include <string>
+extern const char* g_fakeJsonText;   // содержимое doc["text"] / choices...content
+extern bool        g_deserOk;        // true = deserializeJson прошла без ошибки
+extern size_t      g_fakeSerializeLen; // длина, которую возвращает serializeJson
+namespace ArduinoJson {
+namespace detail {
+template <typename T> struct JsonArrayEmpty {};
+class JsonStringRef {};
+}
+class JsonVariant {
+public:
+  template <typename T> JsonVariant& operator=(const T&) { return *this; }
+  JsonVariant operator[](const char*) { return JsonVariant(); }
+  JsonVariant operator[](int) { return JsonVariant(); }
+  JsonVariant operator[](size_t) { return JsonVariant(); }
+  operator const char*() const { return g_fakeJsonText; }
+  operator int() const { return 0; }
+  operator bool() const { return false; }
+  template <typename T> operator T() const { return T(); }
+};
+class JsonArray {
+public:
+  template <typename T> T add() { return T(); }
+  template <typename T> T add() const { return T(); }
+  JsonVariant operator[](int) { return JsonVariant(); }
+  JsonVariant operator[](size_t) { return JsonVariant(); }
+  size_t size() const { return 0; }
+};
+class JsonObject {
+public:
+  JsonVariant operator[](const char*) { return JsonVariant(); }
+  JsonVariant operator[](const char*) const { return JsonVariant(); }
+};
+}
+struct DeserializationError {
+  bool operator!() const { return !g_deserOk; }
+  explicit operator bool() const { return !g_deserOk; }
+};
+class DynamicJsonDocument {
+public:
+  DynamicJsonDocument(size_t) {}
+  DynamicJsonDocument(size_t, bool) {}
+  ~DynamicJsonDocument() {}
+  ArduinoJson::JsonVariant operator[](const char*) { return ArduinoJson::JsonVariant(); }
+  ArduinoJson::JsonVariant operator[](const char*) const { return ArduinoJson::JsonVariant(); }
+  ArduinoJson::JsonArray createNestedArray() { return ArduinoJson::JsonArray(); }
+  ArduinoJson::JsonArray createNestedArray(const char*) { return ArduinoJson::JsonArray(); }
+  bool overflowed() const { return false; }
+  size_t memoryUsage() const { return 0; }
+  void clear() {}
+};
+size_t serializeJson(const DynamicJsonDocument&, char*, size_t);
+size_t serializeJson(const DynamicJsonDocument&, String&);
+DeserializationError deserializeJson(DynamicJsonDocument&, const String&);
+DeserializationError deserializeJson(DynamicJsonDocument&, const char*);
+DeserializationError deserializeJson(DynamicJsonDocument&, const char*, size_t);
+using namespace ArduinoJson;

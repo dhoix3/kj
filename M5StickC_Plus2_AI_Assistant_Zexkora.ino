@@ -349,7 +349,7 @@ void drawRecordingUI(uint32_t elapsedMs, int rms) {
 // записан: с этого момента данные в data безопасны для чтения. callback
 // копирует данные в накопитель и освобождает этап стадии. Не выполняет
 // тяжёлой работы и не блокируется — только memcpy и atomic-счётчики.
-static void micBufferRelease(void* args, void* data, size_t length) {
+void micBufferRelease(void* args, void* data, size_t length) {
   (void)args;
   // Контракт M5Unified 0.3.1: callback вызывается capture-задачей, когда
   // переданный record() буфер заполнен. length > 0 всегда (record() с
@@ -358,7 +358,15 @@ static void micBufferRelease(void* args, void* data, size_t length) {
   // останется занятым навсегда и запись зависнет. g_recOut/g_recStage проверя
   //ются до освобождения, чтобы не обращаться к обнулённым объектам.
   if (!g_recStage) return;
-  int half = ((const uint8_t*)data == g_recStage->data()) ? 0 : 1;
+  // Явно проверяем оба допустимых адреса этапа. Если data не совпадает ни с
+  // одним — это неизвестный указатель (не наш stage): НЕ освобождаем случайный
+  // этап, чтобы не повредить состояние свободного буфера другого слота.
+  const uint8_t* stage0 = g_recStage->data();
+  const uint8_t* stage1 = g_recStage->data() + REC_BLOCK_BYTES;
+  int half = -1;
+  if ((const uint8_t*)data == stage0) half = 0;
+  else if ((const uint8_t*)data == stage1) half = 1;
+  if (half < 0) return;   // неизвестный указатель — игнорируем, этап не трогать
   if (length == 0 || !g_recOut) {
     // Нет данных (length==0) или накопитель обнулён — этап освобождаем,
     // данные не копируем. Не оставляем этап занятым.
