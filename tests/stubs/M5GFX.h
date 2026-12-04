@@ -28,7 +28,7 @@ public:
   void drawLine(int, int, int, int, int) {}
   void drawLine(float, float, float, float, int) {}
   int g_textWidth10 = 60;  // фейд: ширина "MMMMMMMMMM"
-  int getTextWidth(const char*) { return g_textWidth10; }
+  int textWidth(const char*) { return g_textWidth10; }
   int drawString(const char*, int, int) { return 48; }
   int drawNumber(long, int, int) { return 32; }
   int drawCentreString(const char*, int, int) { return 48; }

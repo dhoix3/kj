@@ -32,18 +32,22 @@ size_t  g_fakeSerializeLen = 100;
 
 extern "C" void* heap_caps_malloc(size_t n, int) { return malloc(n); }
 extern "C" void heap_caps_free(void* p) { free(p); }
-extern "C" bool heap_caps_check_capability(void*, int) { return true; }
+extern "C" bool esp_ptr_external_ram(const void*) { return true; }  // реальный API ESP-IDF
 
 unsigned long fakeMillis = 0;
 unsigned long millis() { return fakeMillis; }
-void delay(unsigned long ms) { fakeMillis += ms; std::this_thread::yield(); }
+// delay() НЕ продвигает fakeMillis — время управляется явно тест-потоком
+// через fakeMillis += N. Это устраняет гонку: раньше delay(8) двигал время
+// из потока recordAudio, а completePending() вызывался из тест-потока; при
+// голодании тест-потока детектор застоя (REC_STALL_MS) срабатывал преждевременно.
+void delay(unsigned long) { std::this_thread::yield(); }
 void yield() { std::this_thread::yield(); }
 
-size_t serializeJson(const DynamicJsonDocument&, char*, size_t) { return g_fakeSerializeLen; }
-size_t serializeJson(const DynamicJsonDocument&, String&) { return g_fakeSerializeLen; }
-DeserializationError deserializeJson(DynamicJsonDocument&, const String&) { return DeserializationError(); }
-DeserializationError deserializeJson(DynamicJsonDocument&, const char*) { return DeserializationError(); }
-DeserializationError deserializeJson(DynamicJsonDocument&, const char*, size_t) { return DeserializationError(); }
+size_t serializeJson(const JsonDocument&, char*, size_t) { return g_fakeSerializeLen; }
+size_t serializeJson(const JsonDocument&, String&) { return g_fakeSerializeLen; }
+DeserializationError deserializeJson(JsonDocument&, const String&) { return DeserializationError(); }
+DeserializationError deserializeJson(JsonDocument&, const char*) { return DeserializationError(); }
+DeserializationError deserializeJson(JsonDocument&, const char*, size_t) { return DeserializationError(); }
 
 // --- Идентичные типы скетча ---
 struct Msg { String role; String content; };
@@ -53,8 +57,10 @@ struct PsramAllocator {
   PsramAllocator(const PsramAllocator&) = default;
   template <class U> struct rebind { using other = PsramAllocator; };
   static bool psramOk() {
+    // Проверка принадлежности выделенного указателя к внешней RAM — через
+    // esp_ptr_external_ram() (совместимый API ESP-IDF/Arduino-ESP32 3.x).
     void* probe = heap_caps_malloc(32, MALLOC_CAP_SPIRAM);
-    bool ok = (probe != nullptr) && heap_caps_check_capability(probe, MALLOC_CAP_SPIRAM);
+    bool ok = (probe != nullptr) && esp_ptr_external_ram(probe);
     heap_caps_free(probe);
     return ok;
   }
@@ -110,6 +116,10 @@ static int g_fail = 0, g_pass = 0;
 #define CHECK(cond, msg) do { \
   if (cond) g_pass++; \
   else { g_fail++; printf("FAIL: %s\n", msg); } \
+} while (0)
+#define CHECKV(cond, msg, val) do { \
+  if (cond) g_pass++; \
+  else { g_fail++; printf("FAIL: %s (actual=%lld)\n", msg, (long long)(val)); } \
 } while (0)
 
 static String joinLines(const std::vector<String>& v) {
@@ -395,9 +405,10 @@ static void test_recording() {
     }
     t.join();
     bool recOk = f.get();
+    CHECK(recOk, "recording returned true");
     CHECK(g_recording == false, "recording flag cleared");
     CHECK(out.size() >= MIC_MIN_BYTES, "recording long enough");
-    CHECK(out.size() <= 50 * REC_BLOCK_BYTES + 2 * REC_BLOCK_BYTES, "recording not over max+inflight");
+    CHECKV(out.size() <= 50 * REC_BLOCK_BYTES + 2 * REC_BLOCK_BYTES, "recording not over max+inflight", out.size()/REC_BLOCK_BYTES);
     // Проверка паттерна: блок k = bytes (k+j)&0xFF; без потерь/дубликатов
     size_t expect = 0;
     for (size_t k = 0; k < (size_t)M5.Mic.fillSeq_; k++) {
@@ -458,8 +469,13 @@ static void test_recording() {
     CHECK(out.size() == 320000, "max recording exact 320000 bytes");
     size_t expect = 0;
     bool patOk = true;
-    for (size_t k = 0; k < (size_t)M5.Mic.fillSeq_; k++) {
+    // Запись до максимума: скетч корректно отбрасывает блок, если он
+    // переполнит накопитель (защита, см. 6.6.6). fillSeq_/doneLens_
+    // включают такой отброшенный блок, но его данные НЕ копируются в out.
+    // Проверяем паттерн только по блокам, которые реально вошли в out.
+    for (size_t k = 0; k < (size_t)M5.Mic.fillSeq_ && patOk; k++) {
       size_t ln = (M5.Mic.doneLens_.size() > k) ? M5.Mic.doneLens_[k] : REC_BLOCK_BYTES;
+      if (expect + ln > out.size()) continue;  // блок отброшен — пропускаем, проверяем остальные
       for (size_t j = 0; j < ln && expect < out.size(); j++) {
         if (out[expect] != (uint8_t)((k + (int)j) & 0xFF)) { patOk = false; break; }
         expect++;
@@ -508,8 +524,8 @@ static void test_recording() {
       std::this_thread::yield();
     }
     t.join();
-    CHECK(out.size() >= 10 * REC_BLOCK_BYTES, "drain: all issued blocks captured");
-    CHECK(out.size() <= 12 * REC_BLOCK_BYTES, "drain: no extra blocks after stop");
+    CHECKV(out.size() >= 10 * REC_BLOCK_BYTES, "drain: all issued blocks captured", out.size()/REC_BLOCK_BYTES);
+    CHECKV(out.size() <= 12 * REC_BLOCK_BYTES, "drain: no extra blocks after stop", out.size()/REC_BLOCK_BYTES);
   }
 }
 
@@ -634,7 +650,7 @@ static void test_recording_boundaries() {
     }
     t.join();
     CHECK(out.size() >= 8 * REC_BLOCK_BYTES, "stop-mid: >=8 blocks captured");
-    CHECK(out.size() <= 10 * REC_BLOCK_BYTES, "stop-mid: <=10 blocks (no extra)");
+    CHECKV(out.size() <= 10 * REC_BLOCK_BYTES, "stop-mid: <=10 blocks (no extra)", out.size()/REC_BLOCK_BYTES);
     bool patOk = true;
     size_t blocks = out.size() / REC_BLOCK_BYTES;
     for (size_t k = 0; k < blocks && patOk; k++)
@@ -751,7 +767,7 @@ static void test_recording_race() {
     }
     M5.Mic.syncCallback_ = false;
     CHECK(M5.Mic.fillSeq_ >= 5, "race: >=5 blocks (callback during record)");
-    CHECK(out.size() == (size_t)M5.Mic.fillSeq_ * REC_BLOCK_BYTES, "race: size == blocks*REC_BLOCK_BYTES");
+    CHECKV(out.size() == (size_t)M5.Mic.fillSeq_ * REC_BLOCK_BYTES, "race: size == blocks*REC_BLOCK_BYTES", out.size()/REC_BLOCK_BYTES - M5.Mic.fillSeq_);
     bool patOk = true;
     for (size_t k = 0; k < (size_t)M5.Mic.fillSeq_ && patOk; k++)
       for (size_t j = 0; j < REC_BLOCK_BYTES; j++) {
@@ -844,7 +860,7 @@ static void test_recording_race() {
     }
     M5.Mic.syncCallback_ = false;
     CHECK(out.size() >= 8 * REC_BLOCK_BYTES, "race-4: >=8 blocks captured on stop");
-    CHECK(out.size() <= 12 * REC_BLOCK_BYTES, "race-4: <=12 blocks (no extra after stop)");
+    CHECKV(out.size() <= 12 * REC_BLOCK_BYTES, "race-4: <=12 blocks (no extra after stop)", out.size()/REC_BLOCK_BYTES);
     bool patOk = true;
     size_t blocks = out.size() / REC_BLOCK_BYTES;
     for (size_t k = 0; k < blocks && patOk; k++)
@@ -967,14 +983,17 @@ static void test_recording_race() {
     // 320000 = 312*1024 + 512 → 312 полных + partial=512.
     size_t fullBlocks = out.size() / REC_BLOCK_BYTES;
     size_t partial = out.size() % REC_BLOCK_BYTES;
-    CHECK(out.size() == 320000, "partial: exact 320000 bytes");
-    CHECK(fullBlocks == 312, "partial: 312 full blocks");
-    CHECK(partial == 512, "partial: last block is 512 bytes");
+    CHECKV(out.size() == 320000, "partial: exact 320000 bytes", out.size());
+    CHECKV(fullBlocks == 312, "partial: 312 full blocks", fullBlocks);
+    CHECKV(partial == 512, "partial: last block is 512 bytes", partial);
     // Pattern: все полные блоки + 512 байтов частичного — корректны.
+    // Аналогично 6.3: если блок переполнит накопитель, он отбрасывается
+    // (защита) и его данные не копируются. Проверяем паттерн по упакованным блокам.
     bool patOk = true;
     size_t expect = 0;
     for (size_t k = 0; k < (size_t)M5.Mic.fillSeq_ && patOk; k++) {
       size_t ln = (M5.Mic.doneLens_.size() > k) ? M5.Mic.doneLens_[k] : REC_BLOCK_BYTES;
+      if (expect + ln > out.size()) continue;  // отброшенный блок — пропускаем
       for (size_t j = 0; j < ln && expect < out.size(); j++) {
         if (out[expect] != (uint8_t)((k + (int)j) & 0xFF)) { patOk = false; break; }
         expect++;
