@@ -3,8 +3,8 @@
  *  STT:  WAV -> Groq    /audio/transcriptions (WHISPER_MODEL) -> текст
  *  Чат:  текст -> Zexkora /chat/completions (CHAT_MODEL)     -> ответ
  *  ESP32-PICO-V3-02 (2 МБ PSRAM), ST7789v2 135x240, микрофон SPM1423 (I2S),
- *  кнопки A/B, буззер. M5Unified 0.3.1 (объект M5), ArduinoJson 6.x/7.x,
- *  Arduino-ESP32 core 2.0.17+/3.x.
+ *  кнопки A/B, буззер. M5Unified 0.3.1 (объект M5), M5GFX 0.3.1,
+ *  ArduinoJson 7.x, Arduino-ESP32 core 3.3.x.
  *  HTTPClient: begin(client, url) + POST(payload, size). POST() возвращает
  *  HTTP-код: >0 — статус, <0 — ошибка сети.
  * ============================================================================ */
@@ -20,6 +20,7 @@
 #include <new>
 #include <atomic>
 #include <esp_heap_caps.h> // heap_caps_malloc (PSRAM)
+#include <esp_memory_utils.h>  // esp_ptr_external_ram — проверка принадлежности указателя внешней PSRAM
 
 // ========================= КОНФИГУРАЦИЯ (ключи вписывает пользователь) =========================
 // --- Wi-Fi ---
@@ -96,8 +97,11 @@ struct PsramAllocator {
   static bool psramOk() {
     // Проверка доступности PSRAM: пробуем выделить небольшой кусочек с
     // MALLOC_CAP_SPIRAM — если PSRAM не инициализирована, вернётся nullptr.
+    // Проверка принадлежности выделенного указателя к внешней RAM — через
+    // esp_ptr_external_ram() (совместимый API ESP-IDF/Arduino-ESP32 3.x,
+    // заменяет устаревший heap_caps_check_capability).
     void* probe = heap_caps_malloc(32, MALLOC_CAP_SPIRAM);
-    bool ok = (probe != nullptr) && heap_caps_check_capability(probe, MALLOC_CAP_SPIRAM);
+    bool ok = (probe != nullptr) && esp_ptr_external_ram(probe);
     heap_caps_free(probe);
     return ok;
   }
@@ -147,7 +151,7 @@ size_t computeCharsPerLine() {
   int32_t w = g_dispW;
   if (w <= 0) return CHARS_PER_LINE;  // fallback, если размеры неизвестны
   M5.Display.setTextSize(1);  // текущий размер шрифта
-  int w10 = M5.Display.getTextWidth("MMMMMMMMMM");  // 10 символов — стабильная оценка
+  int w10 = M5.Display.textWidth("MMMMMMMMMM");  // 10 символов — стабильная оценка
   if (w10 <= 0) return CHARS_PER_LINE;
   int cw = w10 / 10;  // приблизительная ширина символа
   if (cw <= 0) return CHARS_PER_LINE;
@@ -440,10 +444,12 @@ bool recordAudio(PsramVector& out) {
     // Первое нажатие (старт) уже поглощено в loop() до вызова записи.
     if (M5.BtnA.wasPressed()) stop = true;
     // Подача новых заявок: максимум 2 в перелёте (2 слота M5Unified),
-    // пока в накопитель ещё есть место.
+    // пока в накопитель ещё есть место. Не выдаём заявку, если stop уже
+    // получили — иначе в цикле, где кнопка нажата, но wasPressed() ещё не
+    // сработал, уйдёт лишний блок в полёт (гонка, даёт +1 блок после стоп).
     uint8_t freeMask = g_recStageFree.load(std::memory_order_acquire);
     size_t ready = g_recReady.load(std::memory_order_acquire);
-    if (freeMask != 0 && ready < maxBytes) {
+    if (!stop && freeMask != 0 && ready < maxBytes) {
       int half = (freeMask & 1) ? 0 : 1;
       uint8_t* dst = stage.data() + (size_t)half * REC_BLOCK_BYTES;
       size_t chunk = maxBytes - ready;
@@ -650,7 +656,7 @@ bool transcribeAudio(const PsramVector& pcm, String& text) {
     return false;
   }
   if (code != 200) { g_lastError = apiErrorString(service, code, resp); return false; }
-  DynamicJsonDocument doc(2048);
+  JsonDocument doc;
   if (deserializeJson(doc, resp)) {
     g_lastError = String(service) + " STT: некорректный JSON-ответ"; return false;
   }
@@ -717,9 +723,9 @@ bool chatWithAI(const String& question, String& answer) {
     g_lastError = String(service) + ": не хватает PSRAM для запроса";
     return false;
   }
-  DynamicJsonDocument doc(cap);  // буфер документа с учётом размера
+  JsonDocument doc;  // буфер документа (7.x: динамический; overflowed() проверит переполнение)
   doc["model"] = CHAT_MODEL;
-  JsonArray msgs = doc.createNestedArray("messages");  // messages — массив
+  JsonArray msgs = doc["messages"].to<JsonArray>();  // messages — массив
   JsonObject m = msgs.add<JsonObject>();
   m["role"] = "system"; m["content"] = SYSTEM_PROMPT;
   // История контекста (без ключей/паролей)
@@ -750,7 +756,7 @@ bool chatWithAI(const String& question, String& answer) {
     return false;
   }
   if (code != 200) { g_lastError = apiErrorString(service, code, resp); return false; }
-  DynamicJsonDocument rdoc(8192);
+  JsonDocument rdoc;
   if (deserializeJson(rdoc, resp)) {
     g_lastError = String(service) + ": некорректный JSON-ответ"; return false;
   }

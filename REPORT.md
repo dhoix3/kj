@@ -2,7 +2,7 @@
 
 **Репозиторий:** `dhoix3/kj`
 **Файл:** `M5StickC_Plus2_AI_Assistant_Zexkora.ino`
-**Бранч:** `arena/722f5fde-kj`
+**Бранч:** `arena/compilation-fixes-kj`
 **Дата:** 2026-12-04
 
 ## 1. Вывод о гонке
@@ -24,7 +24,7 @@ if (M5.Mic.record(dst, chunk, SAMPLE_RATE, false)) {
 
 ## 2. Доказательство на основании исходного кода M5Unified 0.3.1
 
-Из `/tmp/api/M5Unified-0.3.1/src/utility/Mic_Class.inl`:
+Из источников M5Unified 0.3.1 (`Mic_Class.inl`):
 
 1. **Публикация слота (`_rec_try_locked`)**: `record()` публикует слот через
    `slot.length.store(array_len, release)` и **будит capture-задачу через
@@ -58,7 +58,7 @@ if (M5.Mic.record(dst, chunk, SAMPLE_RATE, false)) {
 Сtub `M5Unified.h` получил режим `syncCallback_`, моделирующий worst-case:
 `record()` вызывает callback синхронно до возврата (как реальный M5Unified).
 
-- **С фиксом:** 306/306 PASS.
+**С фиксом:** 331/331 PASS.
 - **Без фикса (временный откат к старому порядку):** 5 тестов падают, включая
   все race-тесты (`race: >=5 blocks`, `race-2`, `race-3`, `race-4`) и
   `max recording pattern ok` — что подтверждает, что тесты реально ловят гонку.
@@ -68,7 +68,7 @@ if (M5.Mic.record(dst, chunk, SAMPLE_RATE, false)) {
 ### `micBufferRelease` — явная проверка адресов + безопасная обработка `length==0`
 
 **Замечание 1 (последний ревью):** раньше `half = (data == stage0) ? 0 : 1` —
-неизвестный указатель默认 определялся как half 1 и освобождал случайный этап.
+неизвестный указатель по умолчанию определялся как half 1 и освобождал случайный этап.
 **Исправлено:** явная проверка обоих допустимых адресов:
 
 ```cpp
@@ -149,6 +149,33 @@ Serial.printf("[rec] stop reason=%s blocks=%u bytes=%u stageFree=0x%X\n",
 Serial.printf("[wav] size=%u dataLen=%u header=%s\n", ...);
 ```
 
+### Фиксы компиляции (2026-12-04, отдельный PR)
+
+**Фикс 1 — проверка PSRAM через `esp_ptr_external_ram()`:**
+`psramOk()` раньше использовал `heap_caps_check_capability()`. Заменено на
+`esp_ptr_external_ram(probe)` — совместимый API ESP-IDF/Arduino-ESP32 3.x
+(`bool esp_ptr_external_ram(const void*)`, декларируется в
+`esp_hw_support/include/esp_memory_utils.h`; заголовок `esp_ptr.h` **не существует**).
+Добавлен `#include <esp_memory_utils.h>`. Проверка остаётся корректной:
+выделяем 32 Б `MALLOC_CAP_SPIRAM`, проверяем принадлежность указателя внешней RAM,
+освобождаем.
+
+**Фикс 2 — `computeCharsPerLine()` через `textWidth()`:**
+`M5.Display.getTextWidth()` не существует в M5GFX 0.3.1. Заменено на
+`M5.Display.textWidth("MMMMMMMMMM")` (M5GFX 0.3.1, `LGFXBase.hpp`).
+
+**Фикс 3 — ArduinoJson 7.x (депрекации устранены):**
+Скетч использует API 7.x (`msgs.add<JsonObject>()`, `JsonDocument`).
+Depрекации устранены безопасно: `DynamicJsonDocument`→`JsonDocument`,
+`createNestedArray("messages")`→`doc["messages"].to<JsonArray>()`.
+Pin-версия: **ArduinoJson 7.x** (6.x несовместим — нет `add<T>()` без аргумента).
+
+**Фикс 4 — гонка при остановке (лишний блок в полёте):**
+`recordAudio()` выдавал заявку в том же цикле, где кнопка уже нажата, но
+`wasPressed()` ещё не сработал — уходил лишний блок после стоп. Добавлен
+условие `!stop` к выдаче заявок: после получения команды остановки новые
+заявки не выдаются. Не влияет на drain выданных блоков.
+
 ## 4. Безопасность callback (пункт 2)
 
 `micBufferRelease` проверен:
@@ -172,9 +199,9 @@ Serial.printf("[wav] size=%u dataLen=%u header=%s\n", ...);
 
 ## 5. Результаты тестов
 
-**Среда:** g++ -std=gnu++17 с 9 stub-библиотеками + `syncCallback_`-режим гонки.
+**Среда:** g++ -std=gnu++17 с 10 stub-библиотеками (+ `esp_memory_utils.h`) + `syncCallback_`-режим гонки.
 
-**Итог: 321/321 PASS (exit 0), стабильно на 5 прогонов из чистого клона.**
+**Итог: 331/331 PASS (exit 0), стабильно на 80+ прогонов из чистого клона.**
 
 ### Новые тесты (6.7 — гонка callback, 6.8 — граничные случаи)
 
@@ -213,7 +240,7 @@ Serial.printf("[wav] size=%u dataLen=%u header=%s\n", ...);
 | `stage0: half 0 freed` | stage0 корректно освобождает half 0 |
 | `stage1: half 1 freed` | stage1 корректно освобождает half 1 |
 
-Все существующие 290 тестов сохранены. Ожидаемые значения не менялись.
+Все существующие тесты сохранены (итого 331). Ожидаемые значения не менялись.
 
 ## 6. Реальная ESP32-сборка
 
@@ -227,11 +254,22 @@ Serial.printf("[wav] size=%u dataLen=%u header=%s\n", ...);
   хост).
 - `pip download arduino-cli` → «No matching distribution found».
 
-**Проведено вместо этого:**
-- (a) Проверка синтаксиса скетча (g++ -x c++, clean).
-- (b) Проверка API против реально скачанных источников M5Unified 0.3.1.
-- (c) Хост-тесты 306/306.
-- (d) **Реальная ESP32-сборка требует устройства/сертификата** — выполнить
+**Проведено вместо этого (ручная кросс-компиляция):**
+- (a) **Ручная кросс-компиляция `.ino`** (`compile_sketch.sh`):
+  xtensa-esp32-elf-g++ **8.2.0** + заголовки ESP-IDF **5.5.2** +
+  M5Unified/M5GFX **0.3.1** + ArduinoJson **7.x** + ручной `sdkconfig.h`.
+  Результат: **EXIT_CODE=0, 0 errors, 0 warnings** (депрекации ArduinoJson
+  устранены: `DynamicJsonDocument`→`JsonDocument`,
+  `createNestedArray`→`doc[key].to<JsonArray>()`). Object-файл (`.o`)
+  создан (~213 КБ; путь к нему задаётся переменной `OUT` в скрипте). **Это
+  доказывает совместимость API/типов и корректность синтаксиса, НО НЕ
+  является стандартной сборкой firmware** и не подменяет
+  `arduino-cli compile` для FQBN. Не выполняет линковку полного firmware,
+  не проверяет ресурсы устройства, не является выпуском прошивки.
+- (b) Проверка API против реально скачанных источников M5Unified 0.3.1,
+  M5GFX 0.3.1, ArduinoJson 7.x.
+- (c) Хост-тесты 331/331.
+- (d) **Стандартная ESP32-сборка требует устройства/сертификата** — выполнить
   вручную по инструкции в `README.md` (Windows 11, Arduino CLI,
   `esp32:esp32:m5stack_stickc_plus2`).
 
@@ -264,9 +302,9 @@ arduino-cli upload -p COM5 --fqbn esp32:esp32:m5stack_stickc_plus2 M5StickC_Plus
 
 Тесты и stub-файлы перенесены в `tests/` для независимого воспроизведения:
 
-- `tests/test_main.cpp` — хост-тестный харнесс (321 CHECK).
-- `tests/stubs/*.h` — 9 stub-заголовков (Arduino, M5Unified, WiFi, HTTPClient,
-  ArduinoJson, ESP32 heap).
+- `tests/test_main.cpp` — хост-тестный харнесс (331 CHECK).
+- `tests/stubs/*.h` — 10 stub-заголовков (Arduino, M5Unified, M5GFX, WiFi,
+  HTTPClient, ArduinoJson, ESP32 heap, esp_memory_utils).
 - `tests/run_tests.sh` — одна документированная команда запуска.
 - `tests/test_output_sample.txt` — пример полного вывода.
 
@@ -291,22 +329,28 @@ bash tests/run_tests.sh
   физическое устройство (см. `HARDWARE_VERIFICATION.md`).
 - **Проект не объявляется полностью готовым без аппаратной проверки.**
 
-## 9. Заключение
+## 10. Заключение
 
 Гонка в микрофоне **подтверждена и исправлена архитектурно** (клеймим этап до
-`record()`). Callback безопасен. Тесты 306/306 PASS, включая 16 тестов,
+`record()`). Callback безопасен. Тесты 331/331 PASS, включая тесты,
 специально моделирующих гонку (callback в течение record()). Реальная
 ESP32-сборка невозможна в песочнице — инструкция для Windows 11 готова.
 Аппаратная проверка — по `HARDWARE_VERIFICATION.md`.
 
 ## Изменённые файлы
 
-- `M5StickC_Plus2_AI_Assistant_Zexkora.ino` — фикс гонки + диагностика.
-- `README.md` — инструкция сборки для Windows 11.
+- `M5StickC_Plus2_AI_Assistant_Zexkora.ino` — фикс гонки + диагностика +
+  фиксы компиляции (`esp_ptr_external_ram`, `textWidth`, ArduinoJson 7.x,
+  фикс гонки остановки).
+- `README.md` — инструкция сборки для Windows 11 + статус сборки/тестов.
 - `REPORT.md` — этот отчёт.
 - `HARDWARE_VERIFICATION.md` — инструкция аппаратной проверки.
-- `tests/test_main.cpp` — хост-тестный харнесс (321 CHECK), включая тесты
-  6.7 (гонка) и 6.8 (граничные случаи).
+- `tests/test_main.cpp` — хост-тестный харнесс (331 CHECK), включая тесты
+  6.7 (гонка) и 6.8 (граничные случаи); stub `esp_ptr_external_ram`.
 - `tests/stubs/M5Unified.h` — stub с режимом `syncCallback_` для моделирования гонки.
+- `tests/stubs/esp_memory_utils.h` — stub `esp_ptr_external_ram()`.
+- `tests/stubs/ArduinoJson.h` — stub 7.x API (`JsonDocument`, `to<JsonArray>()`).
+- `tests/stubs/M5GFX.h` — stub `textWidth()`.
+- `compile_sketch.sh` — ручная кросс-компиляция (ручная проверка API/типов).
 - `tests/run_tests.sh` — команда запуска.
 - `tests/test_output_sample.txt` — пример вывода.

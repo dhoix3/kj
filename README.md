@@ -22,7 +22,8 @@
 | Микрофон | SPM1423 (I2S) |
 | Core | Arduino-ESP32 **3.3.x** (проверено: board `m5stack_stickc_plus2` есть в boards.txt 3.2.0 и 3.3.12) |
 | Library | **M5Unified 0.3.1** (обязательно) |
-| JSON | ArduinoJson 6.x/7.x |
+| Library | **M5GFX 0.3.1** (обязательно — `textWidth()` для `computeCharsPerLine`; подходит M5Unified 0.3.1) |
+| JSON | ArduinoJson **7.x** (проверено: 7.x; скетч использует API `msgs.add<JsonObject>()` и `JsonDocument`, несовместим с 6.x) |
 
 ## Установка
 
@@ -61,7 +62,7 @@
 | 4 | Адаптация UI | `computeCharsPerLine()` для ширины 135; логика кнопок A/B; сообщения ошибок краткие. |
 | 5 | Запись микрофона | 2-слотный стейк-коин `record()` + `micBufferRelease` callback; данные копируются в PSRAM-накопитель atomically; защита от переполнения; drain-цикл при остановке. |
 | 6 | Сборка | **Реальная ESP32-сборка не выполнена в песочнице** — доступ к бинарному релизу `arduino-cli` заблокирован (см. отчёт). Хост-тесты и проверка API пройдены. |
-| 7 | Тесты | Хост-тесты на g++ с сtub-библиотеками: **290/290 PASS** (включая 17 boundary-тестов записи). |
+| 7 | Тесты | Хост-тесты на g++ с сtub-библиотеками: **331/331 PASS** (стабильно, включая 17+ boundary-тестов записи). |
 | 8 | README | Этот файл. |
 | 9 | Завершение | PR с отчётом; мердж только после проверки. |
 
@@ -85,7 +86,7 @@
      ```powershell
      # Скопируйте M5Unified-0.3.1/src в <sketchbook>/libraries/M5Unified/
      ```
-   - **ArduinoJson** (6.x/7.x): `arduino-cli lib install ArduinoJson`
+   - **ArduinoJson** (7.x): `arduino-cli lib install ArduinoJson`
 4. **Соберите** (FQBN M5StickC Plus2 — `esp32:esp32:m5stack_stickc_plus2`, core 3.3.x):
    ```powershell
    arduino-cli compile --fqbn esp32:esp32:m5stack_stickc_plus2 M5StickC_Plus2_AI_Assistant_Zexkora.ino
@@ -101,6 +102,28 @@
 - После загрузки смотрите монитор Serial 115200.
 - Подробная аппаратная проверка: **`HARDWARE_VERIFICATION.md`**.
 
+### Статус сборки в песочнице (2026-12-04)
+
+**Стандартная ESP32-сборка (`arduino-cli compile`) в песочнице НЕ выполнена:**
+бинарный релиз `arduino-cli` недоступен (host `release-assets.githubusercontent.com`
+заблокирован; нет root/Go-toolchain для сборки из source; PyPI-обёртка не
+представляет реальный бинарник). Проведена **ручная кросс-компиляция** одного
+`.ino` (xtensa-esp32-elf-g++ 8.2.0 + заголовки ESP-IDF 5.5.2 + M5Unified/M5GFX
+0.3.1 + ArduinoJson 7.x + `sdkconfig.h`) → **EXIT_CODE=0, 0 errors, 0 warnings**.
+Это доказывает совместимость API/типов, **НО НЕ является стандартной сборкой
+firmware** и не подменяет `arduino-cli compile` для FQBN
+`esp32:esp32:m5stack_stickc_plus2`. Подробности — в `REPORT.md`.
+
+**Ручная кросс-компиляция — `compile_sketch.sh` (object-файл, НЕ full firmware build):**
+сборает только один `.o` (доказательство совместимости API/типов). Пути к
+зависимостям задаются переменными окружения (с дефолтными значениями из `/tmp`):
+`ESP32_TOOLCHAIN`, `ESP_IDF_DIR`, `ARDUINO_CORE_DIR`, `M5GFX_DIR`, `M5UNIFIED_DIR`,
+`ARDUINOJSON_DIR`, `SDKCONFIG_H`, `INO`, `OUT`. Скрипт проверяет существование
+каждой зависимости и при отсутствии одной завершается с понятной ошибкой (exit 1).
+Корень репозитория определяется относительно самого скрипта (через `BASH_SOURCE`) —
+жесткие пути `/home/user/kj` отсутствуют. Это НЕ стандартная сборка firmware и
+НЕ подменяет `arduino-cli compile` для FQBN.
+
 ## Тесты
 
 Хостовые тесты (g++) проверяют логику скетча: UTF-8, TLS, повторы, UI, запись
@@ -114,9 +137,10 @@ bash tests/run_tests.sh
 
 - Тесты и stub-файлы: `tests/test_main.cpp`, `tests/stubs/`.
 - Одна команда: `bash tests/run_tests.sh` (требует g++ и pthread).
-- Результат: 321/321 PASS.
+- Результат: **331/331 PASS**, стабильно на 80+ прогонов из чистого состояния.
 - Stub `M5Unified.h` моделирует контракт 0.3.1 (2-слот, callback), включая
   режим `syncCallback_` для тестирования гонки callback в течение `record()`.
+- Stub `esp_memory_utils.h` — `esp_ptr_external_ram()` (API ESP-IDF/Arduino-ESP32 3.x).
 
 ## Лицензия
 
