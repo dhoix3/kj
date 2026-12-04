@@ -63,13 +63,40 @@
 
 ## Сборка
 
-```bash
-# Arduino IDE / arduino-cli
-arduino-cli compile --fqbn esp32:esp32:esp32pico \
-  M5StickC_Plus2_AI_Assistant_Zexkora.ino
-arduino-cli upload -p <PORT> --fqbn esp32:esp32:esp32pico \
-  M5StickC_Plus2_AI_Assistant_Zexkora.ino
-```
+### Windows 11 (Arduino CLI)
+
+1. **Установите Arduino CLI** (один файл, без установки):
+   ```powershell
+   # Скачать с https://arduino.github.io/arduino-cli/latest/
+   # arduino-cli_<ver>_Windows_64bit.zip → разархивируйте, добавить в PATH
+   arduino-cli version
+   ```
+2. **Добавьте ESP32 core:**
+   ```powershell
+   arduino-cli core update-index
+   arduino-cli core install esp32:esp32
+   ```
+3. **Установите библиотеки** (вручную через Arduino CLI или IDE):
+   - **M5Unified 0.3.1** (обязательно — API `M5.Mic` изменился после 0.3.1):
+     ```powershell
+     # Скопируйте M5Unified-0.3.1/src в <sketchbook>/libraries/M5Unified/
+     ```
+   - **ArduinoJson** (6.x/7.x): `arduino-cli lib install ArduinoJson`
+4. **Соберите:**
+   ```powershell
+   arduino-cli compile --fqbn esp32:esp32:esp32pico \
+     M5StickC_Plus2_AI_Assistant_Zexkora.ino
+   ```
+5. **Загрузите** (замените PORT):
+   ```powershell
+   arduino-cli upload -p COM5 --fqbn esp32:esp32:esp32pico \
+     M5StickC_Plus2_AI_Assistant_Zexkora.ino
+   ```
+
+### Проверка результата
+- Компилят должен завершиться без ошибок (может быть warning о PSRAM — нормально).
+- После загрузки смотрите монитор Serial 115200.
+- Подробная аппаратная проверка: **`HARDWARE_VERIFICATION.md`**.
 
 ## Лицензия
 

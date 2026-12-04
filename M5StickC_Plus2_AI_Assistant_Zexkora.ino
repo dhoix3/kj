@@ -428,10 +428,21 @@ bool recordAudio(PsramVector& out) {
       uint8_t* dst = stage.data() + (size_t)half * REC_BLOCK_BYTES;
       size_t chunk = maxBytes - ready;
       if (chunk > REC_BLOCK_BYTES) chunk = REC_BLOCK_BYTES;
-      if (M5.Mic.record(dst, chunk, SAMPLE_RATE, false)) {
-        g_recStageFree.fetch_and((uint8_t)~(1 << half), std::memory_order_acq_rel);
+      // Клеймируем этап ЗАБИТЫМ ДО record(). Sebab: в M5Unified 0.3.1
+      // record() публикует слот (slot.length.store + xTaskNotifyGive) под
+      // _rec_lock и capture-задача может быть разбужена и выполнить callback
+      // (micBufferRelease) В ТЕЧЕНИЕ record(), до его возвращения. Если
+      // клеймить «занят» ПОСЛЕ record(), callback уже free-ом освобождает
+      // этап, а fetch_and затем снова ставит «занят» — состояние свободного
+      // буфера теряется, запись зависает. Клеймим до вызова.
+      g_recStageFree.fetch_and((uint8_t)~(1 << half), std::memory_order_acq_rel);
+      if (!M5.Mic.record(dst, chunk, SAMPLE_RATE, false)) {
+        // record() вернул false — заявка НЕ опубликована, callback для этого
+        // этапа НЕ будет вызван (заявки, сброшенные end()/при нет slot'а,
+        // не callback'ут). Освобождаем этап вручную, чтобы он мог повториться.
+        g_recStageFree.fetch_or((uint8_t)(1 << half), std::memory_order_acq_rel);
       }
-      // false = оба слота заняты или захват не удалось — попробуем позже.
+      // true: этап остаётся занятым; callback освободит его после заполнения.
     }
     if (ready >= maxBytes) break;  // весь максимум записан — завершаем запись
     // Индикатор уровня: ТОЛЬКО завершённые данные (g_recReady).
@@ -467,6 +478,12 @@ bool recordAudio(PsramVector& out) {
   g_recOut = nullptr;
   g_recStage = nullptr;
   g_recording = false;
+  // Диагностика (главный цикл, не callback — без новых гонков):
+  // причина остановки, число блоков, байты, состояние этапов.
+  Serial.printf("[rec] stop reason=%s blocks=%u bytes=%u stageFree=0x%X\\n",
+                stall ? "stall" : (drained ? "button/max" : "timeout"),
+                (unsigned)(finalBytes / REC_BLOCK_BYTES), (unsigned)finalBytes,
+                (unsigned)g_recStageFree.load(std::memory_order_acquire));
   if (stall) {
     setResponse("Микрофон не даёт данных (застой)");
     return false;
@@ -574,7 +591,11 @@ bool configureTLS(WiFiClientSecure& wcs, const char* service) {
 bool transcribeAudio(const PsramVector& pcm, String& text) {
   PsramVector wav;
   buildWav(pcm, wav);
-  if (!isValidWavHeader(wav)) {
+  bool wavOk = isValidWavHeader(wav);
+  Serial.printf("[wav] size=%u dataLen=%u header=%s\\n",
+                (unsigned)wav.size(), (unsigned)(wav.size() > 44 ? wav.size() - 44 : 0),
+                wavOk ? "ok" : "BAD");
+  if (!wavOk) {
     g_lastError = "Ошибка: некорректный заголовок WAV";
     return false;
   }
