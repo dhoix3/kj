@@ -14,6 +14,21 @@ typedef uint8_t byte;
 #define PROGMEM
 #define F(x) (x)
 #define constrain(a,b,c) ((a)<(b)?(b):((a)>(c)?(c):(a)))
+#define HIGH 0x1
+#define LOW  0x0
+#define INPUT 0x01
+#define OUTPUT 0x02
+#define INPUT_PULLUP 0x05
+// --- Fake GPIO для тестов кнопок (DHOIX STUDY) ---
+// digitalRead читает из g_fakeGpio[pin]; тесты задают значения.
+extern uint8_t g_fakeGpio[64];
+void pinMode(uint8_t, uint8_t);
+
+// PROGMEM-читающие макросы (на хосте — прямой доступ).
+#define pgm_read_byte(addr) (*(const uint8_t*)(addr))
+#define pgm_read_word(addr) (*(const uint16_t*)(addr))
+void digitalWrite(uint8_t, uint8_t);
+int digitalRead(uint8_t pin);
 struct __FlashStringHelper {};
 typedef __FlashStringHelper FlashString;
 struct String : std::string {
@@ -40,6 +55,8 @@ struct String : std::string {
   int indexOf(char c) const { return (int)std::string::find(c); }
   int lastIndexOf(char c) const { return (int)std::string::rfind(c); }
   int lastIndexOf(const String& s) const { return (int)std::string::rfind(s); }
+  void toLowerCase() { for (auto& c : *this) if (c >= 'A' && c <= 'Z') c = (char)(c + 32); }
+  void toUpperCase() { for (auto& c : *this) if (c >= 'a' && c <= 'z') c = (char)(c - 32); }
 };
 unsigned long millis();
 unsigned long micros();

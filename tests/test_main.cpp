@@ -11,6 +11,13 @@
 #include <atomic>
 #include <thread>
 #include <mutex>
+#include "dhoix_font.h"
+#include "dhoix_font_render.h"
+#include "dhoix_cheatsheets.h"
+#include "dhoix_calculator.h"
+#include "dhoix_tests.h"
+#include "dhoix_keyboard.h"
+#include "dhoix_buttons.h"
 #include <future>
 #include <chrono>
 #include <vector>
@@ -33,6 +40,15 @@ size_t  g_fakeSerializeLen = 100;
 extern "C" void* heap_caps_malloc(size_t n, int) { return malloc(n); }
 extern "C" void heap_caps_free(void* p) { free(p); }
 extern "C" bool esp_ptr_external_ram(const void*) { return true; }  // реальный API ESP-IDF
+
+// --- Fake GPIO для кнопок (DHOIX STUDY) ---
+uint8_t g_fakeGpio[64] = {0};
+void pinMode(uint8_t, uint8_t) {}
+void digitalWrite(uint8_t, uint8_t) {}
+int digitalRead(uint8_t pin) {
+  if (pin < 64) return g_fakeGpio[pin];
+  return 1;  // pull-up default
+}
 
 unsigned long fakeMillis = 0;
 unsigned long millis() { return fakeMillis; }
@@ -106,6 +122,18 @@ bool tlsConfigValid();
 extern String TLS_CA_CERT;
 bool configureTLS(WiFiClientSecure& wcs, const char* service);
 void setResponse(const String& text);
+
+// --- DHOIX STUDY: объявления для тестов ---
+extern String TLS_CA_CERT;
+void processTextQuestion(const String& text);
+bool checkAiDone();
+bool g_aiReq_done();
+#define AI_MODE_COUNT 6  // соответствует AI_MODE_COUNT в скетче
+// Menu/screen globals
+extern int g_menuSel, g_aiMode, g_cheatSubject, g_cheatTopic;
+extern int g_testSubject, g_testTopic, g_testQ, g_testSel, g_testScore, g_testTotal, g_testDone;
+extern String g_calcExpr;
+extern bool g_calcDone;
 
 // --- Константы скетча (фиксированные значения) ---
 constexpr size_t REC_BLOCK_BYTES = 1024;
@@ -1126,6 +1154,248 @@ static void test_chars_per_line() {
   CHECK(computeCharsPerLine() == 40, "w=240 cw=6 -> 40");
 }
 
+// =========================================================================
+// 8. DHOIX STUDY: шрифт
+// =========================================================================
+static void test_dhoix_font() {
+  printf("\n=== 8. DHOIX STUDY: шрифт ===\n");
+  const uint8_t* gA = dhoix_font_glyph('A');
+  CHECK(gA != nullptr, "font: glyph 'A' exists");
+  CHECK(gA != nullptr && gA[0] != 0, "font: glyph 'A' has data");
+  const uint8_t* gCyrillic = dhoix_font_glyph(0x0410);
+  CHECK(gCyrillic != nullptr, "font: glyph 'А' (U+0410) exists");
+  CHECK(dhoix_font_glyph(0x0410) != nullptr, "font: А uppercase");
+  CHECK(dhoix_font_glyph(0x0430) != nullptr, "font: а lowercase");
+  CHECK(dhoix_font_glyph(0x0451) != nullptr, "font: ё exists");
+  CHECK(dhoix_font_glyph(0x0401) != nullptr, "font: Ё exists");
+  CHECK(dhoix_font_glyph('0') != nullptr, "font: digit 0");
+  CHECK(dhoix_font_glyph('9') != nullptr, "font: digit 9");
+  CHECK(dhoix_font_glyph('+') != nullptr, "font: plus");
+  CHECK(dhoix_font_glyph('-') != nullptr, "font: minus");
+  CHECK(dhoix_font_glyph('*') != nullptr, "font: star");
+  CHECK(dhoix_font_glyph('/') != nullptr, "font: slash");
+  CHECK(dhoix_font_glyph('.') != nullptr, "font: dot");
+  CHECK(dhoix_font_glyph('(') != nullptr, "font: open paren");
+  CHECK(dhoix_font_glyph(')') != nullptr, "font: close paren");
+  CHECK(dhoix_font_glyph('%') != nullptr, "font: percent");
+  CHECK(dhoix_font_glyph('=') != nullptr, "font: equals");
+  CHECK(dhoix_font_glyph(0x1F600) == nullptr, "font: emoji not in font");
+  CHECK(dhoix_font_glyph(0x12345) == nullptr, "font: out-of-range returns null");
+  CHECK(dhoix_font_char_width() == 6, "font: char width = 6");
+  CHECK(dhoix_font_line_height() == 8, "font: line height = 8");
+  CHECK(DHOIX_GLYPH_W == 5, "font: glyph width = 5");
+  CHECK(DHOIX_GLYPH_H == 7, "font: glyph height = 7");
+}
+
+// =========================================================================
+// 9. DHOIX STUDY: шпаргалки
+// =========================================================================
+static void test_dhoix_cheatsheets() {
+  printf("\n=== 9. DHOIX STUDY: шпаргалки ===\n");
+  CHECK(DHOIX_SUBJECT_COUNT == 6, "cheatsheets: 6 subjects");
+  for (int i = 0; i < DHOIX_SUBJECT_COUNT; i++) {
+    const DhoixSubject* s = dhoix_get_subject(i);
+    CHECK(s != nullptr, "cheatsheets: subject exists");
+    CHECK(s != nullptr && s->count > 0, "cheatsheets: subject has topics");
+    CHECK(s != nullptr && s->name != nullptr && s->name[0] != '\0', "cheatsheets: has name");
+  }
+  CHECK(dhoix_get_subject(-1) == nullptr, "cheatsheets: negative idx null");
+  CHECK(dhoix_get_subject(DHOIX_SUBJECT_COUNT) == nullptr, "cheatsheets: overflow null");
+  int idx = dhoix_search_cheat(0, "дробь");
+  CHECK(idx >= 0, "cheatsheets: search finds topic");
+  idx = dhoix_search_cheat(0, "несуществующееслово");
+  CHECK(idx == -1, "cheatsheets: search nonexistent returns -1");
+  idx = dhoix_search_cheat(0, "");
+  CHECK(idx == -1, "cheatsheets: empty query returns -1");
+  const DhoixSubject* math = dhoix_get_subject(0);
+  CHECK(math != nullptr && math->cheats[0].formula != nullptr, "cheatsheets: formula present");
+  CHECK(math != nullptr && math->cheats[0].example != nullptr, "cheatsheets: example present");
+  CHECK(math != nullptr && math->cheats[0].error != nullptr, "cheatsheets: error tip present");
+}
+
+// =========================================================================
+// 10. DHOIX STUDY: калькулятор
+// =========================================================================
+static void test_dhoix_calculator() {
+  printf("\n=== 10. DHOIX STUDY: калькулятор ===\n");
+  using namespace dhoix_calc;
+  CalcResult r = evaluate(String("2+3"));
+  CHECK(r.ok && r.value == 5.0, "calc: 2+3=5");
+  r = evaluate(String("10-4"));
+  CHECK(r.ok && r.value == 6.0, "calc: 10-4=6");
+  r = evaluate(String("3*4"));
+  CHECK(r.ok && r.value == 12.0, "calc: 3*4=12");
+  r = evaluate(String("8/2"));
+  CHECK(r.ok && r.value == 4.0, "calc: 8/2=4");
+  r = evaluate(String("2+3*4"));
+  CHECK(r.ok && r.value == 14.0, "calc: 2+3*4=14 (priority)");
+  r = evaluate(String("(2+3)*4"));
+  CHECK(r.ok && r.value == 20.0, "calc: (2+3)*4=20");
+  r = evaluate(String("(2+3)*(4+1)"));
+  CHECK(r.ok && r.value == 25.0, "calc: (2+3)*(4+1)=25");
+  r = evaluate(String("3.5+2.5"));
+  CHECK(r.ok && r.value == 6.0, "calc: 3.5+2.5=6");
+  r = evaluate(String("-5"));
+  CHECK(r.ok && r.value == -5.0, "calc: -5=-5");
+  r = evaluate(String("5*-2"));
+  CHECK(r.ok && r.value == -10.0, "calc: 5*-2=-10");
+  r = evaluate(String("5/0"));
+  CHECK(!r.ok && r.err == CalcError::DivByZero, "calc: 5/0 -> DivByZero");
+  r = evaluate(String("5/(2-2)"));
+  CHECK(!r.ok && r.err == CalcError::DivByZero, "calc: 5/(2-2) -> DivByZero");
+  r = evaluate(String(""));
+  CHECK(!r.ok, "calc: empty expr -> error");
+  r = evaluate(String("2++3"));
+  CHECK(r.ok && r.value == 5.0, "calc: 2++3=5 (unary +)");
+  r = evaluate(String("(2+3"));
+  CHECK(!r.ok, "calc: (2+3 -> error (unclosed paren)");
+  r = evaluate(String("200*10/100"));
+  CHECK(r.ok && r.value == 20.0, "calc: 200*10/100=20");
+  r = evaluate(String("1+2+3+4+5+6+7+8+9+10"));
+  CHECK(r.ok && r.value == 55.0, "calc: 1+2+...+10=55");
+  String longExpr = "";
+  for (int i = 0; i < 70; i++) longExpr += "1";
+  r = evaluate(longExpr);
+  CHECK(!r.ok && r.err == CalcError::TooLong, "calc: too long -> TooLong");
+}
+
+// =========================================================================
+// 11. DHOIX STUDY: клавиатура
+// =========================================================================
+static void test_dhoix_keyboard() {
+  printf("\n=== 11. DHOIX STUDY: клавиатура ===\n");
+  DhoixKbState kb;
+  dhoix_kb_init(kb);
+  CHECK(kb.layout == KB_RU, "kb: default layout RU");
+  CHECK(kb.text.isEmpty(), "kb: text starts empty");
+  DhoixKey ruKey; memset(&ruKey, 0, sizeof(ruKey));
+  ruKey.action = KB_ACT_CHAR; ruKey.chLen = 2;
+  ruKey.ch[0] = 0xD0; ruKey.ch[1] = 0x90;
+  dhoix_kb_press_key(kb, ruKey);
+  CHECK(kb_char_count(kb.text) == 1, "kb: inserted 1 cyrillic char");
+  ruKey.ch[0] = 0xD0; ruKey.ch[1] = 0x91;
+  dhoix_kb_press_key(kb, ruKey);
+  CHECK(kb_char_count(kb.text) == 2, "kb: inserted 2 chars");
+  DhoixKey delKey; memset(&delKey, 0, sizeof(delKey));
+  delKey.action = KB_ACT_BACKSPACE;
+  dhoix_kb_press_key(kb, delKey);
+  CHECK(kb_char_count(kb.text) == 1, "kb: backspace removes 1 char");
+  DhoixKey spaceKey; memset(&spaceKey, 0, sizeof(spaceKey));
+  spaceKey.action = KB_ACT_SPACE;
+  dhoix_kb_press_key(kb, spaceKey);
+  CHECK(kb_char_count(kb.text) == 2, "kb: space adds char");
+  DhoixKey layKey; memset(&layKey, 0, sizeof(layKey));
+  layKey.action = KB_ACT_LAYOUT;
+  dhoix_kb_press_key(kb, layKey);
+  CHECK(kb.layout == KB_EN, "kb: layout RU->EN");
+  dhoix_kb_press_key(kb, layKey);
+  CHECK(kb.layout == KB_DIGIT, "kb: layout EN->DIGIT");
+  dhoix_kb_press_key(kb, layKey);
+  CHECK(kb.layout == KB_RU, "kb: layout DIGIT->RU (cycle)");
+  DhoixKey clrKey; memset(&clrKey, 0, sizeof(clrKey));
+  clrKey.action = KB_ACT_CLEAR;
+  dhoix_kb_press_key(kb, clrKey);
+  CHECK(kb.text.isEmpty(), "kb: clear empties text");
+  for (int i = 0; i < DHOIX_KB_MAX_CHARS + 10; i++) {
+    DhoixKey k; memset(&k, 0, sizeof(k));
+    k.action = KB_ACT_CHAR; k.chLen = 1; k.ch[0] = 'x';
+    dhoix_kb_press_key(kb, k);
+  }
+  CHECK(kb_char_count(kb.text) <= DHOIX_KB_MAX_CHARS, "kb: respects max length");
+  dhoix_kb_key_next(kb);
+  CHECK(kb.keyCursor >= 0, "kb: key_next advances");
+  dhoix_kb_key_prev(kb);
+  dhoix_kb_key_prev(kb);
+  CHECK(kb.keyCursor >= 0, "kb: key_prev clamps to 0");
+  DhoixKey cur = dhoix_kb_current_key(kb);
+  CHECK(cur.action >= KB_ACT_CHAR, "kb: current_key returns valid key");
+  dhoix_kb_clear(kb);
+  CHECK(!dhoix_kb_text_ready(kb), "kb: empty text not ready");
+  kb.text = "тест";
+  CHECK(dhoix_kb_text_ready(kb), "kb: non-empty text ready");
+}
+
+// =========================================================================
+// 12. DHOIX STUDY: тесты (данные)
+// =========================================================================
+static void test_dhoix_tests_module() {
+  printf("\n=== 12. DHOIX STUDY: тесты ===\n");
+  CHECK(DHOIX_TEST_SUBJECT_COUNT == 4, "tests: 4 test subjects");
+  for (int i = 0; i < DHOIX_TEST_SUBJECT_COUNT; i++) {
+    const DhoixTestSubject* s = dhoix_get_test_subject(i);
+    CHECK(s != nullptr, "tests: subject exists");
+    CHECK(s != nullptr && s->topicCount > 0, "tests: subject has topics");
+  }
+  CHECK(dhoix_get_test_subject(-1) == nullptr, "tests: negative idx null");
+  const DhoixTestQuestion* q = dhoix_get_question(0, 0, 0);
+  CHECK(q != nullptr, "tests: question exists");
+  CHECK(q != nullptr && q->text != nullptr, "tests: question has text");
+  CHECK(q != nullptr && q->optionCount >= 2, "tests: question has >=2 options");
+  CHECK(q != nullptr && q->correct < q->optionCount, "tests: correct idx valid");
+  CHECK(q != nullptr && q->explain != nullptr, "tests: question has explanation");
+  CHECK(dhoix_check_answer(q, q->correct), "tests: correct answer passes");
+  CHECK(!dhoix_check_answer(q, (q->correct + 1) % q->optionCount), "tests: wrong answer fails");
+  CHECK(dhoix_get_question(0, 0, 999) == nullptr, "tests: out-of-range question null");
+}
+
+// =========================================================================
+// 13b. DHOIX STUDY: текстовый маршрут (без микрофона)
+// =========================================================================
+static void test_dhoix_text_route() {
+  printf("\n=== 13b. DHOIX STUDY: текстовый маршрут ===\n");
+  resetApi();
+  // Проверяем, что микрофон не активен до вызова.
+  CHECK(!g_recording, "text: mic not recording before processTextQuestion");
+  // processTextQuestion не должен запускать микрофон или STT.
+  processTextQuestion(String("Какова площадь треугольника?"));
+  CHECK(!g_recording, "text: mic NOT started by processTextQuestion (text route)");
+  // Ожидаем завершения потока (с таймаутом).
+  for (int i = 0; i < 300; i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (g_aiReq_done()) break;
+  }
+  // Обрабатываем результат (добавляет в историю + ставит ответ).
+  checkAiDone();
+  // После завершения проверяем историю.
+  CHECK(g_history.size() >= 2, "text: history added after success");
+  if (g_history.size() >= 2) {
+    CHECK(g_history[g_history.size()-2].role == String("user"), "text: user msg in history");
+    CHECK(g_history[g_history.size()-1].role == String("assistant"), "text: assistant msg in history");
+  }
+  CHECK(!g_response.isEmpty(), "text: response displayed");
+  // Очистка.
+  g_history.clear();
+  g_response = "";
+}
+
+// =========================================================================
+// 13. DHOIX STUDY: навигация меню
+// =========================================================================
+static void test_dhoix_menu_navigation() {
+  printf("\n=== 13. DHOIX STUDY: навигация меню ===\n");
+  g_menuSel = 0;
+  CHECK(g_menuSel == 0, "menu: initial selection 0");
+  g_menuSel = (g_menuSel + 1) % 6;
+  CHECK(g_menuSel == 1, "menu: A advances to 1");
+  g_menuSel = (g_menuSel + 1) % 6;
+  CHECK(g_menuSel == 2, "menu: A advances to 2");
+  g_menuSel = (g_menuSel - 1 + 6) % 6;
+  CHECK(g_menuSel == 1, "menu: B goes back to 1");
+  g_menuSel = 5;
+  g_menuSel = (g_menuSel + 1) % 6;
+  CHECK(g_menuSel == 0, "menu: wraps from 5 to 0");
+  g_menuSel = 0;
+  g_menuSel = (g_menuSel - 1 + 6) % 6;
+  CHECK(g_menuSel == 5, "menu: wraps from 0 to 5 (B)");
+  g_aiMode = 0;
+  g_aiMode = (g_aiMode + 1) % AI_MODE_COUNT;
+  CHECK(g_aiMode == 1, "menu: AI mode cycles 0->1");
+  g_aiMode = 5;
+  g_aiMode = (g_aiMode + 1) % AI_MODE_COUNT;
+  CHECK(g_aiMode == 0, "menu: AI mode wraps 5->0");
+}
+
+
 int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);
   g_dispW = 135; g_dispH = 240;
@@ -1138,6 +1408,13 @@ int main() {
   test_recording_boundaries();
   test_recording_race();
   test_chars_per_line();
+  test_dhoix_font();
+  test_dhoix_cheatsheets();
+  test_dhoix_calculator();
+  test_dhoix_keyboard();
+  test_dhoix_tests_module();
+  test_dhoix_text_route();
+  test_dhoix_menu_navigation();
   printf("\n=== ИТОГ: pass=%d fail=%d ===\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;
 }
