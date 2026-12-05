@@ -102,6 +102,7 @@ public:
   Speaker_Class Speaker;
   Button_Class BtnA;
   Button_Class BtnB;
+  Button_Class BtnPWR;
   Power_Class Power;
   m5::Config config() { m5::Config c; return c; }
   bool begin(const m5::Config&) { return true; }

@@ -30,7 +30,7 @@ echo "sketch:  $SKETCH"
 echo "test:    $TEST"
 echo "stubs:   $STUBS"
 
-g++ -std=gnu++17 -Wall -Wextra -I"$STUBS" -x c++ "$SKETCH" "$TEST" -o "$OUT" -pthread
+g++ -std=gnu++17 -Wall -Wextra -I"$STUBS" -I"$REPO_ROOT" -x c++ "$SKETCH" "$TEST" -o "$OUT" -pthread
 
 echo ""
 echo "=== Запуск тестов ==="

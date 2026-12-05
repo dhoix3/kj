@@ -1,0 +1,16 @@
+# DHOIX STUDY — локальные секреты (НЕ включать в Git)
+secrets.h
+
+# Сборка
+*.o
+*.elf
+*.bin
+*.hex
+*.spiffs
+
+# Среда разработки
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
