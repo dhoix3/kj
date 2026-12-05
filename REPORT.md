@@ -98,6 +98,23 @@ bash tests/run_tests.sh
 
 Стабильно на протяжении 5 последовательных запусков.
 
+### 0.6 Аудит PR #9 (2026-12-05)
+
+Финальный аудит выявил и исправил 3 реальных дефекта, влияющих на
+сборку/работу устройства:
+
+| Дефект | Пункт | Исправление |
+|---|---|---|
+| GPIO37/39 без `pinMode(INPUT_PULLUP)` — пины висят, чтение A/B нестабильно | 1 | Добавлен `pinMode(..., INPUT_PULLUP)` в `setup()` |
+| Прямой доступ к PROGMEM-данным шрифта (`DHOIX_FONT_INDEX[code]`, `glyph[row]`) — некорректен на ESP32 (Harvard) | 5 | `pgm_read_word` / `pgm_read_byte` в `dhoix_font.h` / `dhoix_font_render.h`; stub-поддержка |
+| `g_aiReq.done` / `.inProgress` — data race между worker-thread и main loop | 8 | `std::atomic<bool>` в `AiRequestState` |
+
+Остальные 9 пунктов аудита (кнопки C/питание, debounce, совместимость,
+UTF-8, неблокирующий AI, утечки, secrets, Zexkora Gateway, отсутствие
+Groq Whisper в текстовом маршруте) — без дефектов.
+
+Тесты после фиксов: 448 CHECKs, pass=448 fail=0 (ожидания не менялись).
+
 ### 0.6 Сборка для платы
 
 **Стандартная FQBN-сборка (`arduino-cli compile`) НЕ выполнялась в данной
