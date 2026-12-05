@@ -23,6 +23,10 @@ typedef uint8_t byte;
 // digitalRead читает из g_fakeGpio[pin]; тесты задают значения.
 extern uint8_t g_fakeGpio[64];
 void pinMode(uint8_t, uint8_t);
+
+// PROGMEM-читающие макросы (на хосте — прямой доступ).
+#define pgm_read_byte(addr) (*(const uint8_t*)(addr))
+#define pgm_read_word(addr) (*(const uint16_t*)(addr))
 void digitalWrite(uint8_t, uint8_t);
 int digitalRead(uint8_t pin);
 struct __FlashStringHelper {};

@@ -718,7 +718,7 @@ static const uint16_t DHOIX_FONT_MAX_CODE = 9646;
 // code — Unicode code point (для ASCII = значение char).
 static inline const uint8_t* dhoix_font_glyph(uint32_t code) {
   if (code > DHOIX_FONT_MAX_CODE) return nullptr;
-  uint16_t idx = DHOIX_FONT_INDEX[code];
+  uint16_t idx = pgm_read_word(&DHOIX_FONT_INDEX[code]);
   if (idx == 0xFF) return nullptr;
   return DHOIX_FONT_DATA + idx;
 }

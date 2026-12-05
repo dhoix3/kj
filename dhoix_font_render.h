@@ -62,7 +62,7 @@ static inline void dhoix_draw_glyph(LGFX_Device& disp, int32_t x0, int32_t y0,
                                     const uint8_t* glyph, int32_t color) {
   if (!glyph) return;
   for (int row = 0; row < DHOIX_GLYPH_H; row++) {
-    uint8_t line = glyph[row];
+    uint8_t line = pgm_read_byte(&glyph[row]);
     for (int bit = 0; bit < DHOIX_GLYPH_W; bit++) {
       // bit i (столбец слева направо, 0..4) = бит (4 - i) в byte.
       // MSB (bit 4) = левый столбец (col 0).

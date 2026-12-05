@@ -145,8 +145,8 @@ static DhoixButtonState g_btn;  // состояние кнопок
 
 // --- AI запрос (неблокирующий): отдельный поток ---
 struct AiRequestState {
-  bool inProgress = false;
-  bool done = false;
+  std::atomic<bool> inProgress{false};   // атомарный: пишет worker, читает main
+  std::atomic<bool> done{false};         // атомарный: пишет worker, читает main
   String question;
   String answer;
   String error;
@@ -1297,6 +1297,12 @@ void setup() {
   M5.Display.setTextWrap(true); M5.Display.setTextSize(1);
   M5.Speaker.setVolume(255);
   auto mcfg = M5.Mic.config(); mcfg.sample_rate = SAMPLE_RATE; M5.Mic.config(mcfg);
+
+  // Настройка кнопок A/B (GPIO37/GPIO39) как входов с pull-up.
+  // Без INPUT_PULLUP пин висит с неопределённым состоянием — чтение
+  // нестабильно. C (GPIO35) управляется M5Unified (BtnPWR).
+  pinMode(DHOIX_BTN_A_GPIO, INPUT_PULLUP);
+  pinMode(DHOIX_BTN_B_GPIO, INPUT_PULLUP);
 
   // Инициализация состояния DHOIX STUDY.
   dhoix_kb_init(g_kb);
